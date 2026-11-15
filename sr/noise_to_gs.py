@@ -7,7 +7,7 @@ import gin
 import torch
 
 from utils.gs_normalization import STATISTIC_KEYS
-from utils.spatial_coordinates import morton_order
+from utils.spatial_coordinates import batched_morton_order, morton_order
 
 
 @gin.configurable
@@ -67,6 +67,38 @@ def construct_path(target, time, noise=None, coupling="random"):
     state = {key: (1 - time) * noise[key] + time * target[key] for key in STATISTIC_KEYS}
     velocity = {key: target[key] - noise[key] for key in STATISTIC_KEYS}
     return state, velocity
+
+
+def construct_batched_path(target, time, noise=None, coupling="random"):
+    """Construct independent fixed-count flow paths for a batch of scenes."""
+    if noise is None:
+        noise = {key: torch.randn_like(target[key]) for key in STATISTIC_KEYS}
+    if coupling == "morton":
+        order = batched_morton_order(noise["means"])
+        noise = {key: value.gather(1, order.reshape(order.shape + (1,) * (value.ndim - 2)).expand_as(value))
+                 for key, value in noise.items()}
+    elif coupling != "random":
+        raise ValueError("coupling must be 'random' or 'morton'")
+    time = torch.as_tensor(time, device=target["means"].device, dtype=target["means"].dtype).reshape(-1)
+    state = {key: (1 - time.reshape((-1,) + (1,) * (value.ndim - 1))) * noise[key]
+                  + time.reshape((-1,) + (1,) * (value.ndim - 1)) * value for key, value in target.items()}
+    velocity = {key: target[key] - noise[key] for key in STATISTIC_KEYS}
+    return state, velocity
+
+
+def convert_batched_prediction(output, state, time, model_output_type, prediction_type, min_denominator=None):
+    """Convert a fixed-count batch while broadcasting one time per scene."""
+    if model_output_type not in ("v", "x") or prediction_type not in ("v", "x"):
+        raise ValueError("model_output_type and prediction_type must be 'v' or 'x'")
+    if model_output_type == prediction_type:
+        return output
+    time = torch.as_tensor(time, device=state["means"].device).reshape(-1)
+    factor = 1 - time
+    if model_output_type == "x" and min_denominator is not None:
+        factor = factor.clamp_min(min_denominator)
+    if model_output_type == "v":
+        return {key: state[key] + factor.reshape((-1,) + (1,) * (value.ndim - 1)) * value for key, value in output.items()}
+    return {key: (value - state[key]) / factor.reshape((-1,) + (1,) * (value.ndim - 1)) for key, value in output.items()}
 
 
 def predict_model_output(model, states, scene_indices, time, standardizer, reference_means=None):

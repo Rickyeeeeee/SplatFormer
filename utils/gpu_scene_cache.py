@@ -21,6 +21,16 @@ class GPUSceneCache:
         self.num_workers = 0
         self.preprocessed = preprocessed
 
+    def batched(self):
+        """Gather fixed-size preprocessed scenes in sampler order."""
+        if not self.preprocessed:
+            raise ValueError("Batched GPU cache requires preprocessed scenes")
+        count = self.offsets[1] - self.offsets[0]
+        for indices in self.sampler:
+            index = torch.as_tensor(indices, device=next(iter(self.tensors.values())).device)
+            yield {key: value.reshape((len(self.offsets) - 1, count) + value.shape[1:]).index_select(0, index)
+                   for key, value in self.tensors.items()}
+
     def __iter__(self):
         for indices in self.sampler:
             batch = []
@@ -120,5 +130,5 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
         gc.collect()
         torch.cuda.empty_cache()
         if logger is not None:
-            logger.warning("GPU scene cache disabled; using normal loader: %s", "; ".join(failures))
+            logger.warning("GPU scene cache unavailable: %s", "; ".join(failures))
     return cache

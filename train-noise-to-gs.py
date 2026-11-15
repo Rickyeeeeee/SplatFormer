@@ -21,20 +21,18 @@ except ImportError:
 
 from dataset import gs_io
 from dataset.GS_SR import SplatFactoSRDataset
-from dataset.scene_loader import build_train_loader, training_microbatches
 from models.gaussian_dit_predictor import GaussianDiTPredictor
 from sr import noise_to_gs
 from sr.noise_to_gs import flow_matching
-from utils import gpu_utils, gs_utils, noise_to_gs_training
-from utils.data_augmentation import (rotate_gaussians, sample_uniform_rotation_quaternion,
-                                     sample_uniform_z_rotation_quaternion, validate_rotation_max_degrees)
+from utils import gs_utils, noise_to_gs_training
+from utils.data_augmentation import validate_rotation_max_degrees
 from utils.gpu_utils import seed_everything
 from utils.gpu_scene_cache import build_gpu_scene_cache
 from utils.ema import create_ema_model, update_ema_model
 from utils.gs_normalization import GaussianStandardizer, STATISTIC_KEYS
 from utils.log_utils import ProcessSafeLogger
 from utils.noise_to_gs_training import (epoch_training_steps, evenly_spaced_camera_indices, evaluation_seed,
-                                        mean_feature_losses, prepare_fixed_count_target, select_available_scenes)
+                                        mean_feature_losses, select_available_scenes)
 from utils.optimizers import build_optimizer, build_scheduler
 
 
@@ -223,6 +221,10 @@ def training():
     config = training_config()
     flow_cfg = flow_matching()
     augmentation_cfg = training_augmentation()
+    if not FLAGS.cache_dataset_on_gpu:
+        raise ValueError("Batched training requires --cache_dataset_on_gpu=true")
+    if augmentation_cfg["random_rotate"]:
+        raise ValueError("Batched training requires training_augmentation.random_rotate=False")
     output_dir = Path(FLAGS.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     logger = ProcessSafeLogger(str(output_dir / "train.log")).get_logger() if rank == 0 else None
@@ -270,8 +272,6 @@ def training():
     noise_to_gs.validate_coupling(model, flow_cfg["coupling"])
     if model.coordinate_mode not in ("morton_rank", "current") or model.max_gaussians != FLAGS.gs_count:
         raise ValueError("Trainer requires unconditional DiT with max_gaussians equal to gs_count")
-    if augmentation_cfg["random_rotate"] and model.sh_degree > 1:
-        raise ValueError("Random rotation supports Gaussian SH degree 0 or 1")
     if FLAGS.init_checkpoint:
         model.load_state_dict(torch.load(FLAGS.init_checkpoint, map_location="cpu", weights_only=True))
     model = model.to(device)
@@ -290,20 +290,13 @@ def training():
         scheduler = build_scheduler(optimizer, total_step=config["total_steps"]) if FLAGS.epochs is not None else build_scheduler(optimizer)
     sizes = [FLAGS.batch_size // FLAGS.grad_accum_steps + (index < FLAGS.batch_size % FLAGS.grad_accum_steps)
              for index in range(FLAGS.grad_accum_steps)]
-    loader = None
-    if FLAGS.cache_dataset_on_gpu:
-        loader = build_gpu_scene_cache(train_dataset, sizes, base_seed + rank, rank, world_size,
-                                       model_module.sh_degree, device, FLAGS.gpu_cache_headroom_gib, logger,
-                                       standardizer=standardizer, coordinate_mode=model_module.coordinate_mode,
-                                       preprocessed=not augmentation_cfg["random_rotate"])
+    loader = build_gpu_scene_cache(train_dataset, sizes, base_seed + rank, rank, world_size,
+                                   model_module.sh_degree, device, FLAGS.gpu_cache_headroom_gib, logger,
+                                   standardizer=standardizer, coordinate_mode=model_module.coordinate_mode,
+                                   preprocessed=True)
     if loader is None:
-        loader = build_train_loader(train_dataset, sizes, base_seed + rank, rank, world_size,
-                                    num_workers=FLAGS.num_workers, prefetch_factor=FLAGS.prefetch_factor,
-                                    pin_memory=FLAGS.pin_memory)
+        raise RuntimeError("Batched training requires the preprocessed GPU cache on every rank")
     scaler = torch.cuda.amp.GradScaler(enabled=config["enable_amp"])
-    rotation_sampler = (sample_uniform_z_rotation_quaternion if augmentation_cfg["rotation_mode"] == "gravity_consistent"
-                        else sample_uniform_rotation_quaternion)
-    rotation_generator = torch.Generator(device=device).manual_seed(base_seed + rank)
 
     if rank == 0:
         (output_dir / "checkpoints").mkdir(exist_ok=True)
@@ -330,57 +323,37 @@ def training():
     if ema_model is not None:
         evaluate(model_module, standardizer, cameras, camera_indices, camera_names, flow_cfg, 0, rank, world_size, variant="model", metric_context=metric_context)
 
-    with training_microbatches(loader) as train_iter:
+    with nullcontext(iter(loader.batched())) as train_iter:
         for step in tqdm(range(1, config["total_steps"] + 1), disable=rank != 0):
             model.train()
             optimizer.zero_grad(set_to_none=True)
             loss_sum = torch.zeros((), device=device)
             feature_loss_sum = torch.zeros(len(STATISTIC_KEYS), device=device)
             for microbatch_index in range(len(sizes)):
-                scenes = next(train_iter)
-                targets = []
-                for scene in scenes:
-                    target = gpu_utils.move_training_data(scene["data"][train_dataset.tgt_resolution]["gs_params"],
-                                                          device, non_blocking=FLAGS.pin_memory)
-                    if not getattr(loader, "preprocessed", False):
-                        if model_module.sh_degree == 0:
-                            target["features_rest"] = target["features_rest"][:, :0, :]
-                        if augmentation_cfg["random_rotate"]:
-                            rotation = rotation_sampler(target["means"].dtype, device, rotation_generator,
-                                                        max_degrees=augmentation_cfg["rotation_max_degrees"])
-                            target = rotate_gaussians(target, rotation, augmentation_cfg["rotation_pivot"])
-                        target = standardizer.encode(prepare_fixed_count_target(target, FLAGS.gs_count,
-                                                                               model_module.coordinate_mode))
-                    targets.append(target)
-                times = [torch.empty((), device=device).uniform_(flow_cfg["flow_t_eps"], 1 - flow_cfg["flow_t_eps"])
-                         for _ in targets]
-                paths = [noise_to_gs.construct_path(target, time, coupling=flow_cfg["coupling"])
-                         for target, time in zip(targets, times)]
+                targets = next(train_iter)
+                microbatch_size = targets["means"].shape[0]
+                times = torch.empty(microbatch_size, device=device).uniform_(flow_cfg["flow_t_eps"], 1 - flow_cfg["flow_t_eps"])
+                query, velocity = noise_to_gs.construct_batched_path(targets, times, coupling=flow_cfg["coupling"])
                 sync = model.no_sync() if distributed and microbatch_index < len(sizes) - 1 else nullcontext()
-                with sync, torch.cuda.amp.autocast(enabled=config["enable_amp"]):
-                    outputs = model(batch_flow_gs=[query for query, _ in paths],
-                                    batch_scene_idx=[0] * len(paths), batch_reference_means=None,
-                                    t=torch.stack(times))
-                    predictions = [noise_to_gs.convert_prediction(output, query, time, flow_cfg["model_output_type"],
-                                                                   flow_cfg["prediction_type"], min_denominator=0.05)
-                                   for output, (query, _), time in zip(outputs, paths, times)]
-                    loss_targets = targets if flow_cfg["prediction_type"] == "x" else [velocity for _, velocity in paths]
-                    if flow_cfg["model_output_type"] == "x" and flow_cfg["prediction_type"] == "v":
-                        loss_targets = [noise_to_gs.convert_prediction(target, query, time, "x", "v", min_denominator=0.05)
-                                        for target, (query, _), time in zip(targets, paths, times)]
-                    loss_parts = [noise_to_gs_training.attribute_mse(prediction, target, flow_cfg["feature_loss_weights"])
-                                  for prediction, target in zip(predictions, loss_targets)]
-                    summed = sum(parts[0] for parts in loss_parts)
-                    loss = summed / FLAGS.batch_size
-                if config["enable_amp"]:
-                    scaler.scale(loss).backward()
-                else:
-                    loss.backward()
+                with sync:
+                    with torch.cuda.amp.autocast(enabled=config["enable_amp"]):
+                        outputs = model(batch_flow_gs=query, t=times)
+                        predictions = noise_to_gs.convert_batched_prediction(outputs, query, times, flow_cfg["model_output_type"],
+                                                                              flow_cfg["prediction_type"], min_denominator=0.05)
+                        loss_targets = targets if flow_cfg["prediction_type"] == "x" else velocity
+                        if flow_cfg["model_output_type"] == "x" and flow_cfg["prediction_type"] == "v":
+                            loss_targets = noise_to_gs.convert_batched_prediction(targets, query, times, "x", "v", min_denominator=0.05)
+                        mean_loss, feature_losses, _ = noise_to_gs_training.attribute_mse(predictions, loss_targets, flow_cfg["feature_loss_weights"])
+                        summed = mean_loss * microbatch_size
+                        loss = summed / FLAGS.batch_size
+                    if config["enable_amp"]:
+                        scaler.scale(loss).backward()
+                    else:
+                        loss.backward()
                 loss_sum += summed.detach()
                 if step % config["log_interval"] == 0:
-                    feature_loss_sum += sum(torch.stack([parts[1][key].detach() for key in STATISTIC_KEYS])
-                                            for parts in loss_parts)
-                del scenes, targets, paths, outputs, predictions, loss_targets, loss
+                    feature_loss_sum += torch.stack([feature_losses[key].detach() for key in STATISTIC_KEYS]) * microbatch_size
+                del targets, query, velocity, outputs, predictions, loss_targets, feature_losses, mean_loss, loss
             if config["enable_amp"]:
                 previous_scale = scaler.get_scale()
                 scaler.unscale_(optimizer)

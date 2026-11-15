@@ -118,7 +118,38 @@ class GaussianDiT(nn.Module):
         nn.init.zeros_(self.final_layer.linear.weight)
         nn.init.zeros_(self.final_layer.linear.bias)
 
+    def forward_fixed(self, data_dict):
+        """Run equal-size scenes without per-scene patching or GPU count reads."""
+        feat = data_dict["feat"]
+        if flash_attn is None or not feat.is_cuda:
+            raise RuntimeError("GaussianDiT requires flash_attn and CUDA")
+        batch_size, count = feat.shape[:2]
+        if not 1 <= count <= self.max_gaussians or batch_size < 1:
+            raise ValueError("Invalid fixed-size Gaussian batch")
+        features = self.feature_embedding(feat)
+        if self.position_mode == "coordinate":
+            features = features + self.coordinate_embedding(data_dict["coord"])
+        else:
+            features = features + self.position_embedding[:count].to(features.dtype)
+        tokens = (count + self.patch_size - 1) // self.patch_size
+        if self.patch_size > 1:
+            padding = tokens * self.patch_size - count
+            features = F.pad(features, (0, 0, 0, padding))
+            features = self.patch_embedding(features.reshape(batch_size, tokens, -1))
+        features = features.reshape(batch_size * tokens, -1)
+        batch = torch.arange(batch_size, device=feat.device).repeat_interleave(tokens)
+        cu_seqlens = torch.arange(batch_size + 1, device=feat.device, dtype=torch.int32) * tokens
+        time = self.timestep_embedding(data_dict["timesteps"])
+        for block in self.blocks:
+            features = block(features, time, batch, cu_seqlens, tokens)
+        velocity = self.final_layer(features, time, batch)
+        if self.patch_size > 1:
+            return velocity.reshape(batch_size, tokens * self.patch_size, self.output_dim)[:, :count]
+        return velocity.reshape(batch_size, count, self.output_dim)
+
     def forward(self, data_dict):
+        if data_dict.get("fixed_batch", False):
+            return self.forward_fixed(data_dict)
         if flash_attn is None or not data_dict["feat"].is_cuda:
             raise RuntimeError("GaussianDiT requires flash_attn and CUDA")
         feat = data_dict["feat"]

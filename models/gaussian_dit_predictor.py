@@ -53,8 +53,39 @@ class GaussianDiTPredictor(nn.Module):
         del feature
         return value + step_scale * update
 
+    def forward_fixed(self, batch_flow_gs, t, batch_reference_means=None):
+        """Predict attributes for a fixed-count batch of Gaussian scenes."""
+        batch_size, count = batch_flow_gs["means"].shape[:2]
+        if not 1 <= count <= self.max_gaussians or batch_size < 1:
+            raise ValueError("Invalid fixed-size Gaussian batch")
+        values = []
+        for key, width in self.feature_channels.items():
+            value = batch_flow_gs[key].reshape(batch_size, count, width)
+            if key in self.fourier_encoders:
+                value = self.fourier_encoders[key](value)
+            values.append(value)
+        timesteps = torch.as_tensor(t, device=values[0].device, dtype=torch.float32).reshape(-1)
+        if timesteps.numel() == 1:
+            timesteps = timesteps.expand(batch_size)
+        if timesteps.numel() != batch_size:
+            raise ValueError("Expected one timestep per scene")
+        model_input = {"feat": torch.cat(values, dim=-1), "timesteps": timesteps, "fixed_batch": True}
+        if self.coordinate_mode != "morton_rank":
+            if self.coordinate_mode == "gt" and batch_reference_means is None:
+                raise ValueError("GT coordinate mode requires reference means")
+            model_input["coord"] = batch_reference_means if self.coordinate_mode == "gt" else batch_flow_gs["means"]
+        velocity = self.backbone(model_input)
+        outputs = {}
+        for key, value in zip(self.output_features, velocity.split(list(self.feature_channels.values()), dim=-1)):
+            outputs[key] = value.reshape(batch_size, count, -1, 3) if key == "features_rest" else value
+        if self.sh_degree == 0:
+            outputs["features_rest"] = torch.zeros_like(batch_flow_gs["features_rest"])
+        return outputs
+
     def forward(self, batch_flow_gs, batch_scene_idx=None, t=None, batch_reference_means=None):
         del batch_scene_idx
+        if isinstance(batch_flow_gs, dict):
+            return self.forward_fixed(batch_flow_gs, t, batch_reference_means)
         if not batch_flow_gs:
             raise ValueError("GaussianDiTPredictor requires at least one scene")
         if t is None:

@@ -28,6 +28,26 @@ def morton_order(means, bits=10):
     return order[torch.argsort(code[order], stable=True)]
 
 
+@torch.no_grad()
+def batched_morton_order(means, bits=10):
+    """Return independent Morton orders for a fixed-size batch of scenes."""
+    if means.ndim != 3 or means.shape[-1] != 3 or not means.shape[0] or not means.shape[1] or not torch.isfinite(means).all():
+        raise ValueError("Morton ordering requires nonempty finite means with shape [B, N, 3]")
+    coordinates = means.float()
+    minimum = coordinates.amin(dim=1, keepdim=True)
+    extent = coordinates.amax(dim=1, keepdim=True) - minimum
+    grid = ((coordinates - minimum) / extent.clamp_min(torch.finfo(coordinates.dtype).eps) * (2 ** bits - 1))
+    grid = grid.floor().clamp(0, 2 ** bits - 1).long()
+    code = torch.zeros(means.shape[:2], device=means.device, dtype=torch.long)
+    for bit in range(bits):
+        for axis in range(3):
+            code |= ((grid[..., axis] >> bit) & 1) << (3 * bit + axis)
+    order = torch.arange(means.shape[1], device=means.device).expand(means.shape[0], -1)
+    for axis in (2, 1, 0):
+        order = order.gather(1, torch.argsort(coordinates[..., axis].gather(1, order), dim=1, stable=True))
+    return order.gather(1, torch.argsort(code.gather(1, order), dim=1, stable=True))
+
+
 def build_spatial_point_fields(batch_flow_gs, batch_reference_means, mode, grid_resolution, dynamic_grid_size):
     """Build Pointcept coordinates while leaving dynamic grids to its shifted voxelization."""
     if mode not in SPATIAL_COORD_MODES:
