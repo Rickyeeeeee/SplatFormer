@@ -21,6 +21,7 @@ GRAD_ACCUM_STEPS=${GRAD_ACCUM_STEPS:-1}
 GS_COUNT=${GS_COUNT:-4096}
 TRAIN_SCENE_COUNT=${TRAIN_SCENE_COUNT:--1}
 RESOLUTION=${RESOLUTION:-128}
+DIT_PATCH_ROPE=${DIT_PATCH_ROPE:-True}
 DIT_PATCH_SIZE=${DIT_PATCH_SIZE:-1}
 DIT_SIZE=${DIT_SIZE:-S}
 case "${DIT_SIZE}" in
@@ -107,6 +108,7 @@ torchrun --nnodes=1 --nproc_per_node="${NGPUS}" --rdzv-endpoint="localhost:${MAS
     --gin_param="GaussianDiTPredictor.max_gaussians=${GS_COUNT}" \
     --gin_param="GaussianDiTPredictor.coordinate_mode='${COORDINATE_MODE}'" \
     --gin_param="GaussianDiT.patch_size=${DIT_PATCH_SIZE}" \
+    --gin_param="GaussianDiT.patch_rope=${DIT_PATCH_ROPE}" \
     --gin_param="flow_matching.gs_statistics_path='${GS_STATISTICS_PATH}'" \
     --gin_param="flow_matching.flow_steps=${FLOW_STEPS}" \
     --gin_param="flow_matching.coupling='${FLOW_COUPLING}'" \

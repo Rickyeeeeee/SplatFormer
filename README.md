@@ -102,3 +102,16 @@ year = {2025}
 
 ## LICENSE
 The objects from [objaverse-v1](https://huggingface.co/datasets/allenai/objaverse) we use for training and test are all licensed as creative commons distributable objects. The [Google Scanned Objects (GSO)](https://app.gazebosim.org/GoogleResearch/fuel/collections/Scanned%20Objects%20by%20Google%20Research) dataset is under the CC-BY 4.0 License. Please refer to their websites for more details.
+
+### Gaussian grid-offset training
+
+Compute normalization statistics for the exact selected training scenes before training:
+
+```bash
+python DataGenerator/preprocess_shapenet.py --gs-dataset-root /project/ricky/shapenet-sr-data-default-4096 \
+  --grid-statistics-only --grid-scene-count 1000 --grid-count 4096 \
+  --grid-statistics-output outputs/gaussian_cube/grid_statistics_1000.json
+bash scripts/train-gaussian-cube-on-shapenet.sh
+```
+
+The statistics-only mode reads `train_scenes.csv` without changing the dataset splits. Set `GS_STATISTICS_PATH` and the matching scene/count settings when using another experiment. For the ordinary preprocessing report, `--statistics_post_activation` on `DataGenerator/preprocess.py` or `--statistics-post-activation` on `DataGenerator/preprocess_shapenet.py` additionally reports activated scales, opacities, and unit quaternions.

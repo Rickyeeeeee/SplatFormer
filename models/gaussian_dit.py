@@ -29,6 +29,19 @@ class TimestepEmbedding(nn.Module):
         return self.mlp(embedding)
 
 
+def apply_patch_rope(qkv, positions):
+    """Rotate query and key channel pairs using scene-local patch indices."""
+    head_dim = qkv.shape[-1]
+    frequencies = torch.exp(-math.log(10000) * torch.arange(0, head_dim, 2, device=qkv.device, dtype=torch.float32) / head_dim)
+    angles = positions.to(torch.float32)[:, None] * frequencies
+    cosine, sine = angles.cos()[:, None, :], angles.sin()[:, None, :]
+    query_key = qkv[:, :2].float().reshape(qkv.shape[0], 2, qkv.shape[2], head_dim // 2, 2)
+    real, imaginary = query_key.unbind(-1)
+    rotated = torch.stack((real * cosine[:, None] - imaginary * sine[:, None],
+                           real * sine[:, None] + imaginary * cosine[:, None]), dim=-1)
+    return torch.cat((rotated.flatten(-2).to(qkv.dtype), qkv[:, 2:]), dim=1)
+
+
 class GaussianDiTBlock(nn.Module):
     def __init__(self, channels, num_heads, mlp_ratio):
         super().__init__()
@@ -42,10 +55,12 @@ class GaussianDiTBlock(nn.Module):
         self.mlp = nn.Sequential(nn.Linear(channels, hidden), nn.GELU(), nn.Linear(hidden, channels))
         self.adaLN_modulation = nn.Sequential(nn.SiLU(), nn.Linear(channels, 6 * channels))
 
-    def forward(self, features, time, batch, cu_seqlens, max_seqlen):
+    def forward(self, features, time, batch, cu_seqlens, max_seqlen, patch_positions=None):
         shift_a, scale_a, gate_a, shift_m, scale_m, gate_m = self.adaLN_modulation(time)[batch].chunk(6, dim=-1)
         query = self.norm1(features) * (1 + scale_a) + shift_a
         qkv = self.qkv(query).reshape(-1, 3, self.num_heads, self.head_dim)
+        if patch_positions is not None:
+            qkv = apply_patch_rope(qkv, patch_positions)
         packed = qkv if qkv.dtype in (torch.float16, torch.bfloat16) else qkv.half()
         # Cumulative scene lengths prevent attention from crossing scene boundaries.
         attended = flash_attn.flash_attn_varlen_qkvpacked_func(
@@ -74,7 +89,7 @@ class GaussianDiT(nn.Module):
 
     def __init__(self, in_channels, out_channels, max_gaussians=1000, depth=12, channels=384,
                  num_heads=6, mlp_ratio=4, frequency_embedding_size=256, position_mode="coordinate",
-                 patch_size=1):
+                 patch_size=1, patch_rope=False):
         super().__init__()
         if max_gaussians < 1 or depth < 1 or channels < 1 or num_heads < 1 or channels % num_heads:
             raise ValueError("Invalid Gaussian DiT dimensions or maximum Gaussian count")
@@ -88,6 +103,9 @@ class GaussianDiT(nn.Module):
             raise ValueError("patch_size must be a positive integer")
         if patch_size > 1 and position_mode != "morton_rank":
             raise ValueError("patch_size > 1 requires morton_rank position mode")
+        if patch_rope and (channels // num_heads) % 2:
+            raise ValueError("patch_rope requires an even attention head dimension")
+        self.patch_rope = patch_rope
         self.max_gaussians = max_gaussians
         self.output_dim = out_channels
         self.position_mode = position_mode
@@ -140,8 +158,9 @@ class GaussianDiT(nn.Module):
         batch = torch.arange(batch_size, device=feat.device).repeat_interleave(tokens)
         cu_seqlens = torch.arange(batch_size + 1, device=feat.device, dtype=torch.int32) * tokens
         time = self.timestep_embedding(data_dict["timesteps"])
+        positions = torch.arange(tokens, device=feat.device).repeat(batch_size) if self.patch_rope else None
         for block in self.blocks:
-            features = block(features, time, batch, cu_seqlens, tokens)
+            features = block(features, time, batch, cu_seqlens, tokens, positions)
         velocity = self.final_layer(features, time, batch)
         if self.patch_size > 1:
             return velocity.reshape(batch_size, tokens * self.patch_size, self.output_dim)[:, :count]
@@ -187,8 +206,10 @@ class GaussianDiT(nn.Module):
         cu_seqlens = torch.cat([offset.new_zeros(1), token_counts.cumsum(0)]).to(torch.int32).contiguous()
         time = self.timestep_embedding(timesteps)
         max_seqlen = int(token_counts.max().item())
+        positions = (torch.arange(len(features), device=feat.device) - torch.repeat_interleave(cu_seqlens[:-1], token_counts)
+                     if self.patch_rope else None)
         for block in self.blocks:
-            features = block(features, time, batch, cu_seqlens, max_seqlen)
+            features = block(features, time, batch, cu_seqlens, max_seqlen, positions)
         velocity = self.final_layer(features, time, batch)
         if self.patch_size > 1:
             # Discard padded Gaussian outputs while preserving each scene's input order.
