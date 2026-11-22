@@ -13,23 +13,25 @@ from utils.noise_to_gs_training import prepare_fixed_count_target
 
 
 class GPUSceneCache:
-    def __init__(self, tensors, offsets, sampler, resolution, preprocessed=False):
+    def __init__(self, tensors, offsets, sampler, resolution, preprocessed=False, views=None):
         self.tensors = tensors
         self.offsets = offsets
         self.sampler = sampler
         self.resolution = resolution
         self.num_workers = 0
         self.preprocessed = preprocessed
+        self.views = views
 
-    def batched(self):
+    def batched(self, return_indices=False):
         """Gather fixed-size preprocessed scenes in sampler order."""
         if not self.preprocessed:
             raise ValueError("Batched GPU cache requires preprocessed scenes")
         count = self.offsets[1] - self.offsets[0]
         for indices in self.sampler:
             index = torch.as_tensor(indices, device=next(iter(self.tensors.values())).device)
-            yield {key: value.reshape((len(self.offsets) - 1, count) + value.shape[1:]).index_select(0, index)
-                   for key, value in self.tensors.items()}
+            batch = {key: value.reshape((len(self.offsets) - 1, count) + value.shape[1:]).index_select(0, index)
+                     for key, value in self.tensors.items()}
+            yield (batch, indices) if return_indices else batch
 
     def __iter__(self):
         for indices in self.sampler:
@@ -42,7 +44,7 @@ class GPUSceneCache:
 
 
 def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, device, reserve_gib, logger,
-                          standardizer=None, coordinate_mode=None, preprocessed=False):
+                          standardizer=None, coordinate_mode=None, preprocessed=False, cache_views=False):
     """Build a full per-rank cache, or coordinate a fallback on memory pressure."""
     if not math.isfinite(reserve_gib) or reserve_gib < 0:
         raise ValueError("GPU cache headroom must be nonnegative")
@@ -63,9 +65,22 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
             parts = {key: [] for key in STATISTIC_KEYS}
             offsets = [0]
             tensors = {}
+            views = [] if cache_views else None
             gaussians = prepared = value = None
             for index in range(len(dataset.folders)):
-                scene = dataset.load_scene(index, sample_views=True)
+                try:
+                    scene = dataset.load_scene(index, sample_views=True)
+                except torch.cuda.OutOfMemoryError:
+                    raise
+                except Exception as error:
+                    if not cache_views:
+                        raise
+                    raise RuntimeError(f"Failed to load training views for scene {dataset.folders[index]['scene_name']}: {error}") from error
+                if cache_views:
+                    payload = scene["data"][dataset.tgt_resolution]
+                    if not payload.get("images"):
+                        raise ValueError(f"Scene {dataset.folders[index]['scene_name']} has no training images")
+                    views.append({"images": torch.stack(payload["images"]), "cameras": payload["cameras"]})
                 gaussians = scene["data"][dataset.tgt_resolution]["gs_params"]
                 if sh_degree == 0:
                     gaussians["features_rest"] = gaussians["features_rest"][:, :0, :]
@@ -91,7 +106,7 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
                     parts[key] = []
             sampler = SceneMicrobatchSampler(len(dataset.folders), sizes, rank, world_size,
                                              dataset.split_across_gpus, seed)
-            cache = GPUSceneCache(tensors, offsets, sampler, dataset.tgt_resolution, preprocessed=preprocessed)
+            cache = GPUSceneCache(tensors, offsets, sampler, dataset.tgt_resolution, preprocessed=preprocessed, views=views)
             actual = sum(value.numel() * value.element_size() for value in tensors.values())
             free_after, _ = torch.cuda.mem_get_info(device)
             if free_after < reserve:
@@ -100,6 +115,9 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
             if logger is not None:
                 logger.info("gpu_scene_cache rank=%d preprocessed=%s estimate_bytes=%d scratch_bytes=%d actual_bytes=%d free_before=%d free_after=%d build_seconds=%.2f",
                             rank, preprocessed, estimate, scratch_estimate, actual, free_bytes, free_after, time.monotonic() - start_time)
+                if views is not None:
+                    logger.info("training_view_cache rank=%d scenes=%d image_bytes=%d", rank, len(views),
+                                sum(v["images"].numel() * v["images"].element_size() for v in views))
         except torch.cuda.OutOfMemoryError:
             status, reason = "memory", f"rank {rank}: CUDA out of memory while building scene cache"
         except Exception as error:

@@ -70,6 +70,14 @@ class BatchedFlowTests(unittest.TestCase):
             for key in tensors:
                 torch.testing.assert_close(batch[key], tensors[key][indices])
 
+    def test_cache_can_return_scene_indices(self):
+        tensors = scene_batch(batch=4)
+        flat = {key: value.flatten(0, 1) for key, value in tensors.items()}
+        cache = GPUSceneCache(flat, [0, 5, 10, 15, 20], [[3, 1, 3]], 128, preprocessed=True)
+        batch, indices = next(iter(cache.batched(return_indices=True)))
+        self.assertEqual(indices, [3, 1, 3])
+        torch.testing.assert_close(batch['means'], tensors['means'][indices])
+
     def test_cache_gather_tracks_sampler_on_each_rank(self):
         tensors = scene_batch(batch=7)
         flat = {key: value.flatten(0, 1) for key, value in tensors.items()}

@@ -35,6 +35,9 @@ SAVE_INTERVAL=${SAVE_INTERVAL:-1000}
 LOG_INTERVAL=${LOG_INTERVAL:-20}
 EMA_ENABLED=${EMA_ENABLED:-False}
 EMA_DECAY=${EMA_DECAY:-0.9999}
+RENDER_L1_WEIGHT=${RENDER_L1_WEIGHT:-0}
+RENDER_LPIPS_WEIGHT=${RENDER_LPIPS_WEIGHT:-0}
+RENDER_WARMUP_STEPS=${RENDER_WARMUP_STEPS:-50000}
 FLOW_STEPS=${FLOW_STEPS:-50}
 FLOW_COUPLING=${FLOW_COUPLING:-random}
 MODEL_OUTPUT_TYPE=${MODEL_OUTPUT_TYPE:-v}
@@ -121,6 +124,9 @@ torchrun --nnodes=1 --nproc_per_node="${NGPUS}" --rdzv-endpoint="localhost:${MAS
     --gin_param="training.log_interval=${LOG_INTERVAL}" \
     --gin_param="training.ema_enabled=${EMA_ENABLED}" \
     --gin_param="training.ema_decay=${EMA_DECAY}" \
+    --gin_param="training.render_l1_weight=${RENDER_L1_WEIGHT}" \
+    --gin_param="training.render_lpips_weight=${RENDER_LPIPS_WEIGHT}" \
+    --gin_param="training.render_warmup_steps=${RENDER_WARMUP_STEPS}" \
     --gin_param="train2D/build_scheduler.warmup_step=${LR_WARMUP_STEPS}" \
     --gin_param="train2D/build_scheduler.warmup_start_factor=${LR_WARMUP_START_FACTOR}" \
     "${experiment_gin_args[@]}" \

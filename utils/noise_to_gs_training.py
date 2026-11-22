@@ -22,6 +22,28 @@ def attribute_mse(prediction, target, feature_loss_weights=None):
     return sum(weighted_losses.values()), losses, weighted_losses
 
 
+def render_supervision(endpoints, indices, views, standardizer, renderer, lpips, sh_degree_zero):
+    """Render one randomly selected cached view for each predicted scene."""
+    l1, perceptual = [], []
+    for batch_index, scene_index in enumerate(indices):
+        view = views[scene_index]
+        view_index = torch.randint(len(view["images"]), ()).item()
+        endpoint = {key: value[batch_index] for key, value in endpoints.items()}
+        gaussians = standardizer.decode(endpoint)
+        device = gaussians["means"].device
+        cameras = dict(view["cameras"])
+        cameras["camera_to_worlds"] = cameras["camera_to_worlds"][view_index:view_index + 1]
+        cameras = {key: value.to(device) if torch.is_tensor(value) else value for key, value in cameras.items()}
+        target = view["images"][view_index].to(device)[..., :3]
+        images, _ = renderer(gaussians, cameras, batched=True, sh_degree_zero=sh_degree_zero)
+        l1.append((images[0] - target).abs().mean())
+        if lpips is not None:
+            perceptual.append(lpips(images[0].unsqueeze(0), target.unsqueeze(0)).mean())
+    mean_l1 = torch.stack(l1).mean()
+    mean_lpips = torch.stack(perceptual).mean() if perceptual else mean_l1.new_zeros(())
+    return mean_l1, mean_lpips
+
+
 def mean_feature_losses(feature_loss_sum, scene_count, weights):
     """Summarize feature sums after microbatch and distributed reduction."""
     raw = dict(zip(STATISTIC_KEYS, (feature_loss_sum / scene_count).tolist()))

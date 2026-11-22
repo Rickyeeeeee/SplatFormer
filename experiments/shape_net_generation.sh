@@ -13,6 +13,11 @@ export USE_WANDB=True
 export CACHE_DATASET_ON_GPU=True GPU_CACHE_HEADROOM_GIB=2
 
 # Evaluation defaults to the first selected training scene; set EVAL_SCENE_NAME for a test scene.
+# Optional render-supervised run: one cached training view per scene and update.
+# TRAIN_SCENE_COUNT=100 EPOCHS=25600 RENDER_L1_WEIGHT=10 RENDER_LPIPS_WEIGHT=10 RENDER_WARMUP_STEPS=50000 \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_render_supervision \
+# bash scripts/train-noise-to-gs-on-shapenet.sh
+
 # Train on the first scene in the training list.
 # TRAIN_SCENE_COUNT=1 EPOCHS=64000 \
 # OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_1_scenes_ema \

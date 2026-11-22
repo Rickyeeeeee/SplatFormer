@@ -88,9 +88,12 @@ def training_augmentation(random_rotate=False, rotation_mode="gravity_consistent
 
 @gin.configurable("training")
 def training_config(total_steps=100000, eval_interval=5000, save_interval=5000, log_interval=20,
-                    grad_clip_norm=2.0, enable_amp=True, ema_enabled=False, ema_decay=0.9999):
+                    grad_clip_norm=2.0, enable_amp=True, ema_enabled=False, ema_decay=0.9999,
+                    render_l1_weight=0.0, render_lpips_weight=0.0, render_warmup_steps=50000):
     if min(total_steps, eval_interval, save_interval, log_interval) < 1:
         raise ValueError("Training and reporting intervals must be positive")
+    if any(not math.isfinite(weight) or weight < 0 for weight in (render_l1_weight, render_lpips_weight)) or render_warmup_steps < 0:
+        raise ValueError("Render weights must be finite and nonnegative and warmup must be nonnegative")
     return locals()
 
 
@@ -219,6 +222,7 @@ def training():
     world_size = dist.get_world_size() if distributed else 1
     base_seed = set_seed(rank=rank)
     config = training_config()
+    render_enabled = config["render_l1_weight"] > 0 or config["render_lpips_weight"] > 0
     flow_cfg = flow_matching()
     augmentation_cfg = training_augmentation()
     if not FLAGS.cache_dataset_on_gpu:
@@ -231,7 +235,7 @@ def training():
 
     train_dataset = SplatFactoSRDataset.from_gin_scope(
         "train_dataset", load_src_gs=False, load_tgt_gs=True, load_src_images=False,
-        load_tgt_images=False, max_gs_num=FLAGS.gs_count
+        load_tgt_images=render_enabled, max_gs_num=FLAGS.gs_count
     )
     if train_dataset.src_resolution != train_dataset.tgt_resolution:
         raise ValueError("Unconditional noise-to-GS requires equal source and target resolution")
@@ -293,9 +297,14 @@ def training():
     loader = build_gpu_scene_cache(train_dataset, sizes, base_seed + rank, rank, world_size,
                                    model_module.sh_degree, device, FLAGS.gpu_cache_headroom_gib, logger,
                                    standardizer=standardizer, coordinate_mode=model_module.coordinate_mode,
-                                   preprocessed=True)
+                                   preprocessed=True, cache_views=render_enabled)
     if loader is None:
         raise RuntimeError("Batched training requires the preprocessed GPU cache on every rank")
+    if config["render_lpips_weight"] > 0:
+        from utils.loss_utils import lpips_loss_fn
+        render_lpips = lpips_loss_fn()
+    else:
+        render_lpips = None
     scaler = torch.cuda.amp.GradScaler(enabled=config["enable_amp"])
 
     if rank == 0:
@@ -323,14 +332,17 @@ def training():
     if ema_model is not None:
         evaluate(model_module, standardizer, cameras, camera_indices, camera_names, flow_cfg, 0, rank, world_size, variant="model", metric_context=metric_context)
 
-    with nullcontext(iter(loader.batched())) as train_iter:
+    optimizer_updates = 0
+    with nullcontext(iter(loader.batched(return_indices=render_enabled))) as train_iter:
         for step in tqdm(range(1, config["total_steps"] + 1), disable=rank != 0):
             model.train()
             optimizer.zero_grad(set_to_none=True)
             loss_sum = torch.zeros((), device=device)
+            component_sums = torch.zeros(3, device=device)
             feature_loss_sum = torch.zeros(len(STATISTIC_KEYS), device=device)
             for microbatch_index in range(len(sizes)):
-                targets = next(train_iter)
+                batch = next(train_iter)
+                targets, scene_indices = batch if render_enabled else (batch, None)
                 microbatch_size = targets["means"].shape[0]
                 times = torch.empty(microbatch_size, device=device).uniform_(flow_cfg["flow_t_eps"], 1 - flow_cfg["flow_t_eps"])
                 query, velocity = noise_to_gs.construct_batched_path(targets, times, coupling=flow_cfg["coupling"])
@@ -344,8 +356,17 @@ def training():
                         if flow_cfg["model_output_type"] == "x" and flow_cfg["prediction_type"] == "v":
                             loss_targets = noise_to_gs.convert_batched_prediction(targets, query, times, "x", "v", min_denominator=0.05)
                         mean_loss, feature_losses, _ = noise_to_gs_training.attribute_mse(predictions, loss_targets, flow_cfg["feature_loss_weights"])
-                        summed = mean_loss * microbatch_size
-                        loss = summed / FLAGS.batch_size
+                    l1 = mean_loss.new_zeros(())
+                    perceptual = mean_loss.new_zeros(())
+                    if render_enabled and optimizer_updates >= config["render_warmup_steps"]:
+                        endpoints = noise_to_gs.convert_batched_prediction(outputs, query, times, flow_cfg["model_output_type"], "x")
+                        with torch.cuda.amp.autocast(enabled=False):
+                            l1, perceptual = noise_to_gs_training.render_supervision(
+                                endpoints, scene_indices, loader.views, standardizer, gs_utils.rasterize_gaussians_to_multiimgs,
+                                render_lpips, model_module.sh_degree == 0)
+                    summed = (mean_loss + config["render_l1_weight"] * l1 + config["render_lpips_weight"] * perceptual) * microbatch_size
+                    component_sums += torch.stack((mean_loss.detach(), l1.detach(), perceptual.detach())) * microbatch_size
+                    loss = summed / FLAGS.batch_size
                     if config["enable_amp"]:
                         scaler.scale(loss).backward()
                     else:
@@ -353,6 +374,8 @@ def training():
                 loss_sum += summed.detach()
                 if step % config["log_interval"] == 0:
                     feature_loss_sum += torch.stack([feature_losses[key].detach() for key in STATISTIC_KEYS]) * microbatch_size
+                if render_enabled and optimizer_updates >= config["render_warmup_steps"]:
+                    del endpoints
                 del targets, query, velocity, outputs, predictions, loss_targets, feature_losses, mean_loss, loss
             if config["enable_amp"]:
                 previous_scale = scaler.get_scale()
@@ -368,6 +391,7 @@ def training():
                 optimizer.step()
                 stepped = True
             if stepped:
+                optimizer_updates += 1
                 scheduler.step()
                 if ema_model is not None:
                     update_ema_model(ema_model, model_module, config["ema_decay"])
@@ -375,15 +399,26 @@ def training():
                 if distributed:
                     dist.all_reduce(loss_sum)
                     dist.all_reduce(feature_loss_sum)
+                    dist.all_reduce(component_sums)
                 average_loss = (loss_sum / (FLAGS.batch_size * world_size)).item()
                 if rank == 0:
                     lr = optimizer.param_groups[0]["lr"]
                     raw, weighted = mean_feature_losses(feature_loss_sum, FLAGS.batch_size * world_size,
                                                         flow_cfg["feature_loss_weights"])
+                    attribute_loss, render_l1, render_lpips_value = (component_sums / (FLAGS.batch_size * world_size)).tolist()
                     logger.info("step=%d loss=%.6f lr=%.8f feature_loss=%s weighted_feature_loss=%s",
                                 step, average_loss, lr, raw, weighted)
+                    if render_enabled:
+                        logger.info("attribute_loss=%.6f render_l1=%.6f weighted_render_l1=%.6f render_lpips=%.6f weighted_render_lpips=%.6f",
+                                    attribute_loss, render_l1, render_l1 * config["render_l1_weight"],
+                                    render_lpips_value, render_lpips_value * config["render_lpips_weight"])
                     if wandb is not None and wandb.run is not None:
                         metrics = {"train/loss": average_loss, "train/lr": lr}
+                        if render_enabled:
+                            metrics.update({"train/attribute_loss": attribute_loss, "train/render_l1": render_l1,
+                                            "train/render_lpips": render_lpips_value,
+                                            "train/weighted_render_l1": render_l1 * config["render_l1_weight"],
+                                            "train/weighted_render_lpips": render_lpips_value * config["render_lpips_weight"]})
                         metrics.update({f"train/feature_loss/{key}": value for key, value in raw.items()})
                         metrics.update({f"train/weighted_feature_loss/{key}": value for key, value in weighted.items()})
                         wandb.log(metrics, step=step)
