@@ -100,8 +100,12 @@ class GsplatBackgroundRenderer:
         self.last_render_time[client_id] = now
         try:
             with self.lock:
-                image = _render_gsplat_for_camera(client.camera, self.gaussians, self.render_cfg,
-                                                  self.colors_override)
+                if len(self.gaussians["means"]) == 0:
+                    color = np.round(np.asarray(self.render_cfg["background"]) * 255).astype(np.uint8)
+                    image = np.broadcast_to(color, (2, 2, 3)).copy()
+                else:
+                    image = _render_gsplat_for_camera(client.camera, self.gaussians, self.render_cfg,
+                                                      self.colors_override)
             client.set_background_image(image, format="jpeg", jpeg_quality=85)
         except Exception:
             print("GSplat background render failed:", flush=True)
