@@ -31,6 +31,7 @@ from utils.gpu_scene_cache import build_gpu_scene_cache
 from utils.ema import create_ema_model, update_ema_model
 from utils.gs_normalization import GaussianStandardizer, STATISTIC_KEYS
 from utils.log_utils import ProcessSafeLogger
+from utils.loss_utils import lpips_loss_fn
 from utils.noise_to_gs_training import (epoch_training_steps, evenly_spaced_camera_indices, evaluation_seed,
                                         mean_feature_losses, select_available_scenes)
 from utils.optimizers import build_optimizer, build_scheduler
@@ -301,7 +302,6 @@ def training():
     if loader is None:
         raise RuntimeError("Batched training requires the preprocessed GPU cache on every rank")
     if config["render_lpips_weight"] > 0:
-        from utils.loss_utils import lpips_loss_fn
         render_lpips = lpips_loss_fn()
     else:
         render_lpips = None

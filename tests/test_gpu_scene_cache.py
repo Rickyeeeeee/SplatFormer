@@ -39,6 +39,44 @@ class GPUSceneCacheTests(unittest.TestCase):
         with mock.patch("torch.cuda.mem_get_info", return_value=(1000000, 1000000)):
             return build_gpu_scene_cache(dataset, [2, 1], 42 + rank, rank, world, degree, "cpu", 0, None)
 
+    def test_view_cache_preserves_images_and_cameras_on_requested_device(self):
+        class ViewDataset(FakeDataset):
+            def load_scene(self, index, sample_views=False):
+                scene = super().load_scene(index, sample_views)
+                scene["data"][128].update({"images": [torch.full((2, 2, 3), float(index * 10 + view)) for view in range(2)],
+                                           "cameras": {"camera_to_worlds": torch.tensor([index * 10, index * 10 + 1]),
+                                                       "width": 2}})
+                return scene
+
+        devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+        for device in devices:
+            with self.subTest(device=device), mock.patch("torch.cuda.mem_get_info", return_value=(1000000, 1000000)):
+                cache = build_gpu_scene_cache(ViewDataset(count=2), [1], 0, 0, 1, 0, device, 0, None, cache_views=True)
+            for index, view in enumerate(cache.views):
+                self.assertEqual(view["images"].device.type, device)
+                self.assertEqual(view["cameras"]["camera_to_worlds"].device.type, device)
+                self.assertEqual(view["cameras"]["width"], 2)
+                torch.testing.assert_close(view["images"][:, 0, 0, 0].cpu(), torch.tensor([index * 10., index * 10. + 1]))
+                torch.testing.assert_close(view["cameras"]["camera_to_worlds"].cpu(), torch.tensor([index * 10, index * 10 + 1]))
+
+    def test_view_cache_oom_and_remote_oom_fall_back(self):
+        dataset = FakeDataset(count=2)
+        original_load = dataset.load_scene
+        def load(index, sample_views=False):
+            if index == 1:
+                raise torch.cuda.OutOfMemoryError("oom")
+            scene = original_load(index, sample_views)
+            scene["data"][128].update({"images": [torch.zeros(2, 2, 3)], "cameras": {"camera_to_worlds": torch.zeros(1, 4, 4)}})
+            return scene
+        with mock.patch("torch.cuda.mem_get_info", return_value=(1000000, 1000000)), \
+                mock.patch("torch.cuda.empty_cache"), mock.patch.object(dataset, "load_scene", side_effect=load):
+            self.assertIsNone(build_gpu_scene_cache(dataset, [1], 0, 0, 1, 0, "cpu", 0, None, cache_views=True))
+            def gather(outcomes, local):
+                outcomes[:] = [local, ("memory", "rank 1: out of memory")]
+            dataset.folders = [0]
+            with mock.patch("torch.distributed.all_gather_object", side_effect=gather):
+                self.assertIsNone(build_gpu_scene_cache(dataset, [1], 0, 0, 2, 0, "cpu", 0, None, cache_views=True))
+
     def test_preprocessed_targets_match_training_path(self):
         class Standardizer:
             def encode(self, gs):

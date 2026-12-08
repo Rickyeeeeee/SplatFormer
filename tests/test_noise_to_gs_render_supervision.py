@@ -9,6 +9,19 @@ from utils.noise_to_gs_training import render_supervision
 
 
 class RenderSupervisionTests(unittest.TestCase):
+    def test_selected_camera_matches_selected_image(self):
+        standardizer = mock.Mock()
+        standardizer.decode.side_effect = lambda gs: gs
+        views = [{"images": torch.tensor([0., 1.]).reshape(2, 1, 1, 1).expand(2, 1, 1, 3),
+                  "cameras": {"camera_to_worlds": torch.tensor([0., 1.]).reshape(2, 1, 1)}}]
+
+        def render(gs, cameras, batched, sh_degree_zero):
+            return [cameras["camera_to_worlds"].reshape(1, 1, 1).expand(1, 1, 3)], None
+
+        with mock.patch("torch.randint", return_value=torch.tensor(1)):
+            l1, _ = render_supervision({"means": torch.zeros(1, 1)}, [0], views, standardizer, render, None, True)
+        torch.testing.assert_close(l1, torch.tensor(0.))
+
     def test_scene_alignment_weighting_and_gradients(self):
         class Standardizer:
             def decode(self, gs):

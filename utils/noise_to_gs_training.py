@@ -30,11 +30,9 @@ def render_supervision(endpoints, indices, views, standardizer, renderer, lpips,
         view_index = torch.randint(len(view["images"]), ()).item()
         endpoint = {key: value[batch_index] for key, value in endpoints.items()}
         gaussians = standardizer.decode(endpoint)
-        device = gaussians["means"].device
         cameras = dict(view["cameras"])
         cameras["camera_to_worlds"] = cameras["camera_to_worlds"][view_index:view_index + 1]
-        cameras = {key: value.to(device) if torch.is_tensor(value) else value for key, value in cameras.items()}
-        target = view["images"][view_index].to(device)[..., :3]
+        target = view["images"][view_index][..., :3]
         images, _ = renderer(gaussians, cameras, batched=True, sh_degree_zero=sh_degree_zero)
         l1.append((images[0] - target).abs().mean())
         if lpips is not None:

@@ -55,6 +55,7 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
     free_bytes, _ = torch.cuda.mem_get_info(device)
     reserve = int(reserve_gib * (1024 ** 3))
     cache = None
+    views = None
     status, reason = "ok", ""
     if free_bytes < estimate + scratch_estimate + reserve:
         status = "memory"
@@ -80,7 +81,9 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
                     payload = scene["data"][dataset.tgt_resolution]
                     if not payload.get("images"):
                         raise ValueError(f"Scene {dataset.folders[index]['scene_name']} has no training images")
-                    views.append({"images": torch.stack(payload["images"]), "cameras": payload["cameras"]})
+                    cameras = {key: value.to(device) if torch.is_tensor(value) else value
+                               for key, value in payload["cameras"].items()}
+                    views.append({"images": torch.stack(payload["images"]).to(device), "cameras": cameras})
                 gaussians = scene["data"][dataset.tgt_resolution]["gs_params"]
                 if sh_degree == 0:
                     gaussians["features_rest"] = gaussians["features_rest"][:, :0, :]
@@ -116,8 +119,11 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
                 logger.info("gpu_scene_cache rank=%d preprocessed=%s estimate_bytes=%d scratch_bytes=%d actual_bytes=%d free_before=%d free_after=%d build_seconds=%.2f",
                             rank, preprocessed, estimate, scratch_estimate, actual, free_bytes, free_after, time.monotonic() - start_time)
                 if views is not None:
-                    logger.info("training_view_cache rank=%d scenes=%d image_bytes=%d", rank, len(views),
-                                sum(v["images"].numel() * v["images"].element_size() for v in views))
+                    image_bytes = sum(v["images"].numel() * v["images"].element_size() for v in views)
+                    camera_bytes = sum(value.numel() * value.element_size() for v in views
+                                       for value in v["cameras"].values() if torch.is_tensor(value))
+                    logger.info("training_view_cache rank=%d scenes=%d image_bytes=%d camera_bytes=%d",
+                                rank, len(views), image_bytes, camera_bytes)
         except torch.cuda.OutOfMemoryError:
             status, reason = "memory", f"rank {rank}: CUDA out of memory while building scene cache"
         except Exception as error:
@@ -126,6 +132,9 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
     if status != "ok":
         cache = None
         gaussians = prepared = value = None
+        cameras = None
+        if views is not None:
+            views.clear()
         if 'tensors' in locals():
             tensors.clear()
         if 'parts' in locals():
@@ -143,6 +152,9 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
     if failures:
         cache = None
         gaussians = prepared = value = None
+        cameras = None
+        if views is not None:
+            views.clear()
         if 'tensors' in locals():
             tensors.clear()
         gc.collect()
