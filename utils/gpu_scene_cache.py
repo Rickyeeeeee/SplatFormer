@@ -70,7 +70,8 @@ def build_gpu_scene_cache(dataset, sizes, seed, rank, world_size, sh_degree, dev
             gaussians = prepared = value = None
             for index in range(len(dataset.folders)):
                 try:
-                    scene = dataset.load_scene(index, sample_views=True)
+                    # Cache every view when render supervision is enabled.
+                    scene = dataset.load_scene(index, sample_views=not cache_views)
                 except torch.cuda.OutOfMemoryError:
                     raise
                 except Exception as error:

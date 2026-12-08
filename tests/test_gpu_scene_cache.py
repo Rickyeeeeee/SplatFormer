@@ -59,6 +59,20 @@ class GPUSceneCacheTests(unittest.TestCase):
                 torch.testing.assert_close(view["images"][:, 0, 0, 0].cpu(), torch.tensor([index * 10., index * 10. + 1]))
                 torch.testing.assert_close(view["cameras"]["camera_to_worlds"].cpu(), torch.tensor([index * 10, index * 10 + 1]))
 
+    def test_view_cache_loads_all_views(self):
+        class ViewDataset(FakeDataset):
+            def load_scene(self, index, sample_views=False):
+                scene = super().load_scene(index, sample_views)
+                view_count = 8 if sample_views else 12
+                scene["data"][128].update({"images": [torch.full((2, 2, 3), float(i)) for i in range(view_count)],
+                                           "cameras": {"camera_to_worlds": torch.arange(view_count)}})
+                return scene
+
+        with mock.patch("torch.cuda.mem_get_info", return_value=(1000000, 1000000)):
+            cache = build_gpu_scene_cache(ViewDataset(count=1), [1], 0, 0, 1, 0, "cpu", 0, None, cache_views=True)
+        torch.testing.assert_close(cache.views[0]["images"][:, 0, 0, 0], torch.arange(12).float())
+        torch.testing.assert_close(cache.views[0]["cameras"]["camera_to_worlds"], torch.arange(12))
+
     def test_view_cache_oom_and_remote_oom_fall_back(self):
         dataset = FakeDataset(count=2)
         original_load = dataset.load_scene
