@@ -115,3 +115,5 @@ bash scripts/train-gaussian-cube-on-shapenet.sh
 ```
 
 The statistics-only mode reads `train_scenes.csv` without changing the dataset splits. Set `GS_STATISTICS_PATH` and the matching scene/count settings when using another experiment. For the ordinary preprocessing report, `--statistics_post_activation` on `DataGenerator/preprocess.py` or `--statistics-post-activation` on `DataGenerator/preprocess_shapenet.py` additionally reports activated scales, opacities, and unit quaternions.
+
+Noise-to-GS training defaults to post-activation Gaussian attributes and requires the `aggregate.normalized.activated` statistics group. Generate that group with the appropriate preprocessing flag above before training; existing raw-only statistics cannot be used in this mode. Set `GS_REPRESENTATION=raw` in the ShapeNet, Objaverse, or overfit launcher to train with raw Gaussian parameters instead. Old saved run configurations without a representation setting continue to use raw parameters.

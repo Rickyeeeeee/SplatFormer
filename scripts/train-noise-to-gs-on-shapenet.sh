@@ -40,6 +40,7 @@ RENDER_LPIPS_WEIGHT=${RENDER_LPIPS_WEIGHT:-0}
 RENDER_WARMUP_STEPS=${RENDER_WARMUP_STEPS:-50000}
 FLOW_STEPS=${FLOW_STEPS:-50}
 FLOW_COUPLING=${FLOW_COUPLING:-random}
+GS_REPRESENTATION=${GS_REPRESENTATION:-post_activation}
 MODEL_OUTPUT_TYPE=${MODEL_OUTPUT_TYPE:-v}
 PREDICTION_TYPE=${PREDICTION_TYPE:-v}
 LR_WARMUP_STEPS=${LR_WARMUP_STEPS:-0}
@@ -115,6 +116,7 @@ torchrun --nnodes=1 --nproc_per_node="${NGPUS}" --rdzv-endpoint="localhost:${MAS
     --gin_param="flow_matching.gs_statistics_path='${GS_STATISTICS_PATH}'" \
     --gin_param="flow_matching.flow_steps=${FLOW_STEPS}" \
     --gin_param="flow_matching.coupling='${FLOW_COUPLING}'" \
+    --gin_param="flow_matching.representation='${GS_REPRESENTATION}'" \
     --gin_param="flow_matching.model_output_type='${MODEL_OUTPUT_TYPE}'" \
     --gin_param="flow_matching.prediction_type='${PREDICTION_TYPE}'" \
     --gin_param="flow_matching.eval_noise_seed=${EVAL_NOISE_SEED}" \

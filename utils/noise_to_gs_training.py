@@ -29,11 +29,13 @@ def render_supervision(endpoints, indices, views, standardizer, renderer, lpips,
         view = views[scene_index]
         view_index = torch.randint(len(view["images"]), ()).item()
         endpoint = {key: value[batch_index] for key, value in endpoints.items()}
-        gaussians = standardizer.decode(endpoint)
+        activated = getattr(standardizer, "representation", "raw") == "post_activation"
+        gaussians = standardizer.decode_activated(endpoint) if activated else standardizer.decode(endpoint)
         cameras = dict(view["cameras"])
         cameras["camera_to_worlds"] = cameras["camera_to_worlds"][view_index:view_index + 1]
         target = view["images"][view_index][..., :3]
-        images, _ = renderer(gaussians, cameras, batched=True, sh_degree_zero=sh_degree_zero)
+        render_args = {"post_activation": True} if activated else {}
+        images, _ = renderer(gaussians, cameras, batched=True, sh_degree_zero=sh_degree_zero, **render_args)
         l1.append((images[0] - target).abs().mean())
         if lpips is not None:
             perceptual.append(lpips(images[0].unsqueeze(0), target.unsqueeze(0)).mean())

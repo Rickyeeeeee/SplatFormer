@@ -161,7 +161,7 @@ def training(dataset, scene_indices, output_dir, logger, device, total_steps=400
                 f"rotation_mode={augmentation_cfg['rotation_mode']}")
     standardizer = GaussianStandardizer(
         flow_cfg["gs_statistics_path"], flow_cfg["normalization_variance_floor"],
-        sh_degree=0 if model.sh_degree == 0 else None
+        sh_degree=0 if model.sh_degree == 0 else None, representation=flow_cfg.get("representation", "raw")
     )
 
     prepared = []

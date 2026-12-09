@@ -24,7 +24,10 @@ def normalize_gaussian_quaternions(endpoint):
 
 
 class GaussianStandardizer:
-    def __init__(self, path, variance_floor=1e-8, quaternion_representation="raw_standardized", sh_degree=None):
+    def __init__(self, path, variance_floor=1e-8, quaternion_representation="raw_standardized", sh_degree=None, representation="raw"):
+        if representation not in ("raw", "post_activation"):
+            raise ValueError(f"Unsupported Gaussian representation: {representation!r}")
+        self.representation = representation
         if quaternion_representation not in QUATERNION_REPRESENTATIONS:
             raise ValueError(f"Unsupported quaternion_representation={quaternion_representation!r}")
         self.quaternion_representation = quaternion_representation
@@ -36,10 +39,10 @@ class GaussianStandardizer:
             document = json.load(handle)
         try:
             normalized = document["aggregate"]["normalized"]
-            group = "output" if "output" in normalized else "parameters"
+            group = "activated" if representation == "post_activation" else ("output" if "output" in normalized else "parameters")
             statistics = normalized[group]
         except (KeyError, TypeError) as error:
-            raise ValueError(f"Statistics file {path} must contain aggregate.normalized.output or aggregate.normalized.parameters with per-attribute mean and variance") from error
+            raise ValueError(f"Statistics file {path} is missing the {representation} normalized statistics group; generate post-activation statistics if needed") from error
         self.statistics_group = f"aggregate.normalized.{group}"
         self.means, self.variances, self.stds = {}, {}, {}
         for key, stored_key in STATISTIC_KEYS.items():
@@ -87,6 +90,9 @@ class GaussianStandardizer:
         return source, target
 
     def encode(self, gaussians):
+        if self.representation == "post_activation":
+            gaussians = {**gaussians, "scales": gaussians["scales"].exp(), "opacities": gaussians["opacities"].sigmoid(),
+                         "quats": normalize_gaussian_quaternions(gaussians)["quats"]}
         result = {}
         for key in STATISTIC_KEYS:
             value = gaussians[key].float()
@@ -99,9 +105,25 @@ class GaussianStandardizer:
         return result
 
     def decode(self, gaussians):
-        return {key: (value.float() if key == "quats" and self.quaternion_representation == "unit_unstandardized"
+        values = self.decode_activated(gaussians)
+        if self.representation == "post_activation":
+            values["scales"] = values["scales"].clamp(1e-8, 1).log()
+            values["opacities"] = torch.logit(values["opacities"].clamp(1e-6, 1 - 1e-6))
+        return values
+
+    def decode_activated(self, gaussians):
+        values = {key: (value.float() if key == "quats" and self.quaternion_representation == "unit_unstandardized"
                       else value.float() * self.stds[key].to(value.device) + self.means[key].to(value.device))
                 for key, value in gaussians.items() if key in STATISTIC_KEYS}
+        if self.representation == "post_activation":
+            values["scales"] = values["scales"].clamp(0, 1)
+            values["opacities"] = values["opacities"].clamp(0, 1)
+            q = values["quats"]
+            norms = torch.linalg.vector_norm(q, dim=-1, keepdim=True)
+            identity = torch.zeros_like(q)
+            identity[..., 0] = 1
+            values["quats"] = torch.where(norms > 1e-12, q / norms.clamp_min(1e-12), identity)
+        return values
 
     def report(self):
         attributes = {}
@@ -115,4 +137,4 @@ class GaussianStandardizer:
                                "effective_variance": effective_variance.tolist()}
         return {"source_path": self.path, "statistics_group": self.statistics_group,
                 "variance_floor": self.variance_floor, "quaternion_representation": self.quaternion_representation,
-                "attributes": attributes}
+                "attributes": attributes, **({"representation": self.representation} if self.representation != "raw" else {})}

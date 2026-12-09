@@ -289,7 +289,8 @@ def training():
     if statistics_config.get("dataset_split", "train") != "train":
         raise ValueError("Noise-to-GS training requires training-set Gaussian statistics")
     standardizer = GaussianStandardizer(flow_cfg["gs_statistics_path"], flow_cfg["normalization_variance_floor"],
-                                        sh_degree=0 if model_module.sh_degree == 0 else None)
+                                        sh_degree=0 if model_module.sh_degree == 0 else None,
+                                        representation=flow_cfg.get("representation", "raw"))
     with gin.config_scope("train2D"):
         optimizer = build_optimizer(model_module)
         scheduler = build_scheduler(optimizer, total_step=config["total_steps"]) if FLAGS.epochs is not None else build_scheduler(optimizer)

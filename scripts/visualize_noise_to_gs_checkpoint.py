@@ -97,7 +97,8 @@ def load_experiment(args):
     model.load_state_dict(state_dict, strict=True)
     model.eval()
     standardizer = GaussianStandardizer(statistics_path, flow_cfg["normalization_variance_floor"],
-                                        sh_degree=0 if model.sh_degree == 0 else None)
+                                        sh_degree=0 if model.sh_degree == 0 else None,
+                                        representation=flow_cfg.get("representation", "raw"))
     scene_idx = 0
     reference_means = None
     count = args.gs_count or getattr(model, "max_gaussians", None)

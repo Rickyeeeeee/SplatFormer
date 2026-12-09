@@ -134,6 +134,10 @@ class NoiseToGaussianTests(unittest.TestCase):
 
     def test_prediction_types_and_weighted_loss(self):
         config = noise_to_gs.flow_matching("unused")
+        self.assertEqual(config["representation"], "raw")
+        self.assertEqual(noise_to_gs.flow_matching("unused", representation="post_activation")["representation"], "post_activation")
+        with self.assertRaises(ValueError):
+            noise_to_gs.flow_matching("unused", representation="invalid")
         self.assertEqual((config["model_output_type"], config["prediction_type"]), ("v", "v"))
         for field in ("model_output_type", "prediction_type"):
             with self.assertRaises(ValueError):

@@ -56,6 +56,15 @@ class DegreeZeroRenderTests(unittest.TestCase):
         self.assertIsNone(degree)
         torch.testing.assert_close(colors, torch.sigmoid(self.gaussians["features_dc"]))
 
+    def test_post_activation_values_reach_rasterizer_without_reactivation(self):
+        self.gaussians["scales"] = torch.tensor([[0.2, -1., 2.], [0.1, 0.2, 0.3]])
+        self.gaussians["opacities"] = torch.tensor([[0.7], [2.]])
+        self.gaussians["quats"] *= 2
+        _, quats, scales, opacities, _, _ = self.prepare(self.gaussians, post_activation=True)
+        torch.testing.assert_close(scales[0], torch.tensor([0.2, 0., 1.]))
+        torch.testing.assert_close(opacities, torch.tensor([0.7, 1.]))
+        torch.testing.assert_close(quats[:, 0], torch.ones(2))
+
 
 if __name__ == "__main__":
     unittest.main()

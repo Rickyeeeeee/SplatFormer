@@ -79,7 +79,8 @@ def main():
         raise ValueError('This evaluator requires Morton-rank target ordering')
     noise_to_gs.validate_coupling(model, flow['coupling'])
     standardizer = GaussianStandardizer(flow['gs_statistics_path'], flow['normalization_variance_floor'],
-                                        sh_degree=0 if model.sh_degree == 0 else None)
+                                        sh_degree=0 if model.sh_degree == 0 else None,
+                                        representation=flow.get('representation', 'raw'))
     recorded_stats = json.loads((run / 'normalization_statistics.json').read_text())
     if standardizer.report() != recorded_stats:
         raise ValueError('Current normalization statistics differ from the saved training statistics')

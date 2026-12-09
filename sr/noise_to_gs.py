@@ -13,13 +13,15 @@ from utils.spatial_coordinates import batched_morton_order, morton_order
 @gin.configurable
 def flow_matching(gs_statistics_path, flow_steps=10, flow_t_eps=1e-4, eval_noise_seed=0,
                   normalization_variance_floor=1e-8, coupling="random", feature_loss_weights=None,
-                  model_output_type="v", prediction_type="v"):
+                  model_output_type="v", prediction_type="v", representation="raw"):
     if flow_steps < 1 or not 0 < flow_t_eps < 0.5:
         raise ValueError("Expected positive flow_steps and 0 < flow_t_eps < 0.5")
     if coupling not in ("random", "morton"):
         raise ValueError("coupling must be 'random' or 'morton'")
     if model_output_type not in ("v", "x") or prediction_type not in ("v", "x"):
         raise ValueError("model_output_type and prediction_type must be 'v' or 'x'")
+    if representation not in ("raw", "post_activation"):
+        raise ValueError("representation must be 'raw' or 'post_activation'")
     weights = {} if feature_loss_weights is None else dict(feature_loss_weights)
     if set(weights) - set(STATISTIC_KEYS):
         raise ValueError(f"Unknown feature loss weights: {sorted(set(weights) - set(STATISTIC_KEYS))}")
@@ -30,7 +32,7 @@ def flow_matching(gs_statistics_path, flow_steps=10, flow_t_eps=1e-4, eval_noise
             "flow_t_eps": flow_t_eps, "eval_noise_seed": eval_noise_seed,
             "normalization_variance_floor": normalization_variance_floor, "coupling": coupling,
             "feature_loss_weights": weights, "model_output_type": model_output_type,
-            "prediction_type": prediction_type}
+            "prediction_type": prediction_type, "representation": representation}
 
 
 def validate_coupling(model, coupling):
