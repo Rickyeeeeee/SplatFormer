@@ -1,11 +1,36 @@
 """Morton-rank grid offsets and activated Gaussian attributes."""
-import math
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 
 from utils.noise_to_gs_training import prepare_fixed_count_target
+from utils.gs_normalization import GaussianStandardizer
 from utils.spatial_coordinates import morton_order
+
+
+class GridStandardizer(GaussianStandardizer):
+    def encode(self, gaussians):
+        values = activate(gaussians)
+        values['means'] = values['means'] - morton_grid(len(values['means']), values['means'].device)
+        return super().encode(values)
+
+    def decode(self, gaussians):
+        return decode_grid(super().decode(gaussians))
+
+
+def validate_grid_statistics(document, scene_names, count, outlier_ndevs, splat_dir, coordinate_mode):
+    """Allow dataset-wide statistics for any covered training subset."""
+    if document.get('config', {}).get('dataset_split', 'train') != 'train':
+        raise ValueError('Noise-to-GS training requires training-set Gaussian statistics')
+    grid = document.get('grid_config', {})
+    if (grid.get('representation') != 'morton_grid_activated_v1'
+            or grid.get('count') != count or not set(scene_names).issubset(grid.get('scene_ids', []))
+            or grid.get('outlier_ndevs') != outlier_ndevs
+            or grid.get('splat_dir') != str(Path(splat_dir).resolve())
+            or grid.get('grid_bounds') != [0, 1] or grid.get('padding') != 'noise_to_gs'
+            or coordinate_mode != 'morton_rank'):
+        raise ValueError('Grid statistics do not match the selected scenes or training representation')
 
 
 def morton_grid(count, device='cpu'):

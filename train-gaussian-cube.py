@@ -29,22 +29,12 @@ from utils.data_augmentation import validate_rotation_max_degrees
 from utils.gpu_utils import seed_everything
 from utils.gpu_scene_cache import build_gpu_scene_cache
 from utils.ema import create_ema_model, update_ema_model
-from utils.gs_normalization import GaussianStandardizer, STATISTIC_KEYS
-from utils.gaussian_cube import activate, decode_grid, morton_grid
+from utils.gs_normalization import STATISTIC_KEYS
+from utils.gaussian_cube import GridStandardizer, morton_grid, validate_grid_statistics
 from utils.log_utils import ProcessSafeLogger
 from utils.noise_to_gs_training import (epoch_training_steps, evenly_spaced_camera_indices, evaluation_seed,
                                         mean_feature_losses, select_available_scenes)
 from utils.optimizers import build_optimizer, build_scheduler
-
-
-class GridStandardizer(GaussianStandardizer):
-    def encode(self, gaussians):
-        values = activate(gaussians)
-        values["means"] = values["means"] - morton_grid(len(values["means"]), values["means"].device)
-        return super().encode(values)
-
-    def decode(self, gaussians):
-        return decode_grid(super().decode(gaussians))
 
 
 flags.DEFINE_string("output_dir", "output_train_gaussian_cube", "Run output directory")
@@ -291,19 +281,10 @@ def training():
     model_module = model.module if distributed else model
     ema_model = create_ema_model(model_module, config["ema_enabled"], config["ema_decay"])
     with open(flow_cfg["gs_statistics_path"]) as statistics_file:
-        statistics_config = json.load(statistics_file).get("config", {})
-    if statistics_config.get("dataset_split", "train") != "train":
-        raise ValueError("Noise-to-GS training requires training-set Gaussian statistics")
-    with open(flow_cfg["gs_statistics_path"]) as statistics_file:
-        grid_config = json.load(statistics_file).get("grid_config", {})
+        statistics = json.load(statistics_file)
     scene_names = [entry["scene_name"] for entry in train_dataset.folders]
-    if (grid_config.get("representation") != "morton_grid_activated_v1"
-            or grid_config.get("count") != FLAGS.gs_count or grid_config.get("scene_ids") != scene_names
-            or grid_config.get("outlier_ndevs") != train_dataset.remove_outlier_ndevs
-            or grid_config.get("splat_dir") != str(Path(FLAGS.train_splat_dir).resolve())
-            or grid_config.get("grid_bounds") != [0, 1] or grid_config.get("padding") != "noise_to_gs"
-            or model_module.coordinate_mode != "morton_rank"):
-        raise ValueError("Grid statistics do not match the selected scenes or training representation")
+    validate_grid_statistics(statistics, scene_names, FLAGS.gs_count, train_dataset.remove_outlier_ndevs,
+                             FLAGS.train_splat_dir, model_module.coordinate_mode)
     morton_grid(FLAGS.gs_count)
     standardizer = GridStandardizer(flow_cfg["gs_statistics_path"], flow_cfg["normalization_variance_floor"],
                                         sh_degree=0 if model_module.sh_degree == 0 else None)

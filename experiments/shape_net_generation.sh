@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Shared settings for all scene-count experiments.
-export GPU_IDS=7 BATCH_SIZE=32 GRAD_ACCUM_STEPS=1 EVAL_SAMPLE_COUNT=8 
-export MASTER_PORT=29524
+export GPU_IDS=2 BATCH_SIZE=32 GRAD_ACCUM_STEPS=1 EVAL_SAMPLE_COUNT=8 
+export MASTER_PORT=29525
 export EMA_ENABLED=True EMA_DECAY=0.99
 export COORDINATE_MODE=morton_rank FLOW_COUPLING=morton RANDOM_ROTATE=False
 export MODEL_OUTPUT_TYPE=x PREDICTION_TYPE=x
@@ -198,22 +198,38 @@ export CACHE_DATASET_ON_GPU=True GPU_CACHE_HEADROOM_GIB=2
 # bash scripts/train-noise-to-gs-on-shapenet.sh
 
 # 1209 Post Activation Experiments
-TRAIN_SCENE_COUNT=1 EPOCHS=128000 DIT_PATCH_SIZE=32 BATCH_SIZE=128 GRAD_ACCUM_STEPS=1 DIT_SIZE=B \
+# TRAIN_SCENE_COUNT=1 EPOCHS=128000 DIT_PATCH_SIZE=32 BATCH_SIZE=128 GRAD_ACCUM_STEPS=1 DIT_SIZE=B \
+# PREDICTION_TYPE=v FLOW_COUPLING=random \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_B_1_scene_post \
+# bash scripts/train-noise-to-gs-on-shapenet.sh
+
+# TRAIN_SCENE_COUNT=10 EPOCHS=25600 DIT_PATCH_SIZE=32 BATCH_SIZE=256 GRAD_ACCUM_STEPS=1 DIT_SIZE=B \
+# PREDICTION_TYPE=v FLOW_COUPLING=random \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_B_10_scenes_post \
+# bash scripts/train-noise-to-gs-on-shapenet.sh
+
+# TRAIN_SCENE_COUNT=100 EPOCHS=25600 DIT_PATCH_SIZE=32 BATCH_SIZE=256 GRAD_ACCUM_STEPS=1 DIT_SIZE=B \
+# PREDICTION_TYPE=v FLOW_COUPLING=random \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_B_100_scenes_post \
+# bash scripts/train-noise-to-gs-on-shapenet.sh
+
+# TRAIN_SCENE_COUNT=1000 EPOCHS=51200 DIT_PATCH_SIZE=32 BATCH_SIZE=512 GRAD_ACCUM_STEPS=1 DIT_SIZE=B \
+# PREDICTION_TYPE=v FLOW_COUPLING=random \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_B_1000_scenes_post \
+# bash scripts/train-noise-to-gs-on-shapenet.sh
+
+# TRAIN_SCENE_COUNT=1000 EPOCHS=51200 DIT_PATCH_SIZE=32 BATCH_SIZE=512 GRAD_ACCUM_STEPS=1 DIT_SIZE=S \
+# PREDICTION_TYPE=v FLOW_COUPLING=random \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_B_1000_scenes_S \
+# bash scripts/train-noise-to-gs-on-shapenet.sh
+
+TRAIN_SCENE_COUNT=1000 EPOCHS=12800 DIT_PATCH_SIZE=32 BATCH_SIZE=128 GRAD_ACCUM_STEPS=1 DIT_SIZE=B \
 PREDICTION_TYPE=v FLOW_COUPLING=random \
-OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_B_1_scene_post \
+RENDER_L1_WEIGHT=10 RENDER_LPIPS_WEIGHT=10 RENDER_WARMUP_STEPS=20000 \
+OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_S_1000_scenes_render \
 bash scripts/train-noise-to-gs-on-shapenet.sh
 
-TRAIN_SCENE_COUNT=10 EPOCHS=25600 DIT_PATCH_SIZE=32 BATCH_SIZE=256 GRAD_ACCUM_STEPS=1 DIT_SIZE=B \
-PREDICTION_TYPE=v FLOW_COUPLING=random \
-OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_B_10_scenes_post \
-bash scripts/train-noise-to-gs-on-shapenet.sh
-
-TRAIN_SCENE_COUNT=100 EPOCHS=25600 DIT_PATCH_SIZE=32 BATCH_SIZE=256 GRAD_ACCUM_STEPS=1 DIT_SIZE=B \
-PREDICTION_TYPE=v FLOW_COUPLING=random \
-OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_B_100_scenes_post \
-bash scripts/train-noise-to-gs-on-shapenet.sh
-
-TRAIN_SCENE_COUNT=1000 EPOCHS=51200 DIT_PATCH_SIZE=32 BATCH_SIZE=512 GRAD_ACCUM_STEPS=1 DIT_SIZE=B \
-PREDICTION_TYPE=v FLOW_COUPLING=random \
-OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_noise_to_gs_B_1000_scenes_post \
-bash scripts/train-noise-to-gs-on-shapenet.sh
+# TRAIN_SCENE_COUNT=1000 EPOCHS=51200 DIT_PATCH_SIZE=32 BATCH_SIZE=512 GRAD_ACCUM_STEPS=1 DIT_SIZE=S \
+# PREDICTION_TYPE=v FLOW_COUPLING=random \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/shapenet_gaussian_cube_S_1000_scenes \
+# bash scripts/train-gaussian-cube-on-shapenet.sh

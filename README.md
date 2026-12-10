@@ -105,15 +105,16 @@ The objects from [objaverse-v1](https://huggingface.co/datasets/allenai/objavers
 
 ### Gaussian grid-offset training
 
-Compute normalization statistics for the exact selected training scenes before training:
+Compute grid-offset normalization statistics for all scenes in the existing training manifest before training:
 
 ```bash
 python DataGenerator/preprocess_shapenet.py --gs-dataset-root /project/ricky/shapenet-sr-data-default-4096 \
-  --grid-statistics-only --grid-scene-count 1000 --grid-count 4096 \
-  --grid-statistics-output outputs/gaussian_cube/grid_statistics_1000.json
+  --grid-statistics-only --grid-gs-count 4096
 bash scripts/train-gaussian-cube-on-shapenet.sh
 ```
 
-The statistics-only mode reads `train_scenes.csv` without changing the dataset splits. Set `GS_STATISTICS_PATH` and the matching scene/count settings when using another experiment. For the ordinary preprocessing report, `--statistics_post_activation` on `DataGenerator/preprocess.py` or `--statistics-post-activation` on `DataGenerator/preprocess_shapenet.py` additionally reports activated scales, opacities, and unit quaternions.
+The grid-only mode reads every scene in `train_scenes.csv` without requiring images or changing the dataset splits or ordinary statistics. It writes `shapenet/<resolution>/grid_statistics.json` under the GS dataset root, which the cube launcher loads by default. The same file supports training on any covered subset of scenes. Set `--grid-remove-outlier-ndevs` to match training (default: 3); regenerate statistics when the Gaussian count or preprocessing changes. Use `--grid-statistics-output` and `GS_STATISTICS_PATH` to override the output and training paths.
+
+For the ordinary preprocessing report, `--statistics_post_activation` on `DataGenerator/preprocess.py` or `--statistics-post-activation` on `DataGenerator/preprocess_shapenet.py` additionally reports activated scales, opacities, and unit quaternions.
 
 Noise-to-GS training defaults to post-activation Gaussian attributes and requires the `aggregate.normalized.activated` statistics group. Generate that group with the appropriate preprocessing flag above before training; existing raw-only statistics cannot be used in this mode. Set `GS_REPRESENTATION=raw` in the ShapeNet, Objaverse, or overfit launcher to train with raw Gaussian parameters instead. Old saved run configurations without a representation setting continue to use raw parameters.
