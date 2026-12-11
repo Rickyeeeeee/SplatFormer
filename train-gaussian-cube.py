@@ -298,7 +298,7 @@ def training():
         grid_config = json.load(statistics_file).get("grid_config", {})
     scene_names = [entry["scene_name"] for entry in train_dataset.folders]
     if (grid_config.get("representation") != "morton_grid_activated_v1"
-            or grid_config.get("count") != FLAGS.gs_count or grid_config.get("scene_ids") != scene_names
+            or grid_config.get("count") != FLAGS.gs_count or not set(scene_names).issubset(grid_config.get("scene_ids", []))
             or grid_config.get("outlier_ndevs") != train_dataset.remove_outlier_ndevs
             or grid_config.get("splat_dir") != str(Path(FLAGS.train_splat_dir).resolve())
             or grid_config.get("grid_bounds") != [0, 1] or grid_config.get("padding") != "noise_to_gs"

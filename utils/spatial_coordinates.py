@@ -1,10 +1,30 @@
 """Spatial fields for reference-based and dynamic Pointcept serialization."""
 import math
+from functools import lru_cache
 
 import torch
 
 
 SPATIAL_COORD_MODES = ("reference", "dynamic")
+
+
+@lru_cache(maxsize=32)
+def voxel_patch_layout(count, patch_size):
+    """Return reference-grid slot order, inverse order, and coarse patch coordinates."""
+    side = round(count ** (1 / 3))
+    edge = round(patch_size ** (1 / 3))
+    if edge < 1 or edge ** 3 != patch_size:
+        raise ValueError("Voxel patch_size must be a perfect cube")
+    if side < 2 or side ** 3 != count or side % edge:
+        raise ValueError("Voxel mode requires a cubic Gaussian count with grid side divisible by patch edge")
+    axis = torch.linspace(0, 1, side)
+    grid = torch.stack(torch.meshgrid(axis, axis, axis, indexing='ij'), dim=-1).reshape(-1, 3)
+    coordinates = (grid[morton_order(grid)] * (side - 1)).round().long()
+    coarse = torch.div(coordinates, edge, rounding_mode='floor')
+    coarse_side = side // edge
+    keys = (coarse[:, 0] * coarse_side + coarse[:, 1]) * coarse_side + coarse[:, 2]
+    order = torch.argsort(keys, stable=True)
+    return order, torch.argsort(order), coarse[order[::patch_size]]
 
 
 @torch.no_grad()

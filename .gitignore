@@ -1,6 +1,7 @@
 test-set/
 train-set/
 outputs*/
+analysis/
 data/
 *.pth
 outputs_*/

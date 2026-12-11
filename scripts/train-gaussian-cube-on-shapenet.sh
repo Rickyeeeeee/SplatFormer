@@ -22,6 +22,9 @@ GS_COUNT=${GS_COUNT:-4096}
 TRAIN_SCENE_COUNT=${TRAIN_SCENE_COUNT:-1000}
 RESOLUTION=${RESOLUTION:-128}
 DIT_PATCH_ROPE=${DIT_PATCH_ROPE:-True}
+# Voxel mode uses cubic patch sizes such as 8 (2x2x2) or 64 (4x4x4).
+DIT_PATCH_ROPE_MODE=${DIT_PATCH_ROPE_MODE:-index}
+DIT_MORTON_RANK_ENCODING=${DIT_MORTON_RANK_ENCODING:-True}
 DIT_PATCH_SIZE=${DIT_PATCH_SIZE:-32}
 DIT_SIZE=${DIT_SIZE:-B}
 case "${DIT_SIZE}" in
@@ -109,6 +112,8 @@ torchrun --nnodes=1 --nproc_per_node="${NGPUS}" --rdzv-endpoint="localhost:${MAS
     --gin_param="GaussianDiTPredictor.coordinate_mode='${COORDINATE_MODE}'" \
     --gin_param="GaussianDiT.patch_size=${DIT_PATCH_SIZE}" \
     --gin_param="GaussianDiT.patch_rope=${DIT_PATCH_ROPE}" \
+    --gin_param="GaussianDiT.patch_rope_mode='${DIT_PATCH_ROPE_MODE}'" \
+    --gin_param="GaussianDiT.morton_rank_encoding=${DIT_MORTON_RANK_ENCODING}" \
     --gin_param="flow_matching.gs_statistics_path='${GS_STATISTICS_PATH}'" \
     --gin_param="flow_matching.flow_steps=${FLOW_STEPS}" \
     --gin_param="flow_matching.coupling='${FLOW_COUPLING}'" \

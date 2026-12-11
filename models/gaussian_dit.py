@@ -6,6 +6,7 @@ import gin
 import torch
 from torch import nn
 from torch.nn import functional as F
+from utils.spatial_coordinates import voxel_patch_layout
 
 try:
     import flash_attn
@@ -30,10 +31,17 @@ class TimestepEmbedding(nn.Module):
 
 
 def apply_patch_rope(qkv, positions):
-    """Rotate query and key channel pairs using scene-local patch indices."""
+    """Rotate query and key channel pairs using patch indices or 3D voxel coordinates."""
     head_dim = qkv.shape[-1]
-    frequencies = torch.exp(-math.log(10000) * torch.arange(0, head_dim, 2, device=qkv.device, dtype=torch.float32) / head_dim)
-    angles = positions.to(torch.float32)[:, None] * frequencies
+    if positions.ndim == 1:
+        frequencies = torch.exp(-math.log(10000) * torch.arange(0, head_dim, 2, device=qkv.device, dtype=torch.float32) / head_dim)
+        angles = positions.to(torch.float32)[:, None] * frequencies
+    else:
+        pairs = head_dim // 2
+        sizes = [pairs // 3 + (axis < pairs % 3) for axis in range(3)]
+        angles = torch.cat([positions[:, axis, None].float() * torch.exp(
+            -math.log(10000) * torch.arange(size, device=qkv.device, dtype=torch.float32) / size)
+                            for axis, size in enumerate(sizes)], dim=-1)
     cosine, sine = angles.cos()[:, None, :], angles.sin()[:, None, :]
     query_key = qkv[:, :2].float().reshape(qkv.shape[0], 2, qkv.shape[2], head_dim // 2, 2)
     real, imaginary = query_key.unbind(-1)
@@ -89,7 +97,7 @@ class GaussianDiT(nn.Module):
 
     def __init__(self, in_channels, out_channels, max_gaussians=1000, depth=12, channels=384,
                  num_heads=6, mlp_ratio=4, frequency_embedding_size=256, position_mode="coordinate",
-                 patch_size=1, patch_rope=False):
+                 patch_size=1, patch_rope=False, morton_rank_encoding=True, patch_rope_mode="index"):
         super().__init__()
         if max_gaussians < 1 or depth < 1 or channels < 1 or num_heads < 1 or channels % num_heads:
             raise ValueError("Invalid Gaussian DiT dimensions or maximum Gaussian count")
@@ -105,7 +113,20 @@ class GaussianDiT(nn.Module):
             raise ValueError("patch_size > 1 requires morton_rank position mode")
         if patch_rope and (channels // num_heads) % 2:
             raise ValueError("patch_rope requires an even attention head dimension")
+        if patch_rope_mode not in ("index", "voxel"):
+            raise ValueError("patch_rope_mode must be index or voxel")
+        if patch_rope_mode == "voxel":
+            edge = round(patch_size ** (1 / 3))
+            if edge ** 3 != patch_size:
+                raise ValueError("Voxel patch_size must be a perfect cube")
+            if position_mode != "morton_rank":
+                raise ValueError("Voxel patches require morton_rank position mode")
+            if patch_rope and channels // num_heads < 6:
+                raise ValueError("Voxel RoPE requires at least six channels per attention head")
         self.patch_rope = patch_rope
+        self.patch_rope_mode = patch_rope_mode
+        self.voxel_layouts = {}
+        self.morton_rank_encoding = morton_rank_encoding
         self.max_gaussians = max_gaussians
         self.output_dim = out_channels
         self.position_mode = position_mode
@@ -136,6 +157,12 @@ class GaussianDiT(nn.Module):
         nn.init.zeros_(self.final_layer.linear.weight)
         nn.init.zeros_(self.final_layer.linear.bias)
 
+    def voxel_layout(self, count, device):
+        key = (count, device)
+        if key not in self.voxel_layouts:
+            self.voxel_layouts[key] = tuple(value.to(device) for value in voxel_patch_layout(count, self.patch_size))
+        return self.voxel_layouts[key]
+
     def forward_fixed(self, data_dict):
         """Run equal-size scenes without per-scene patching or GPU count reads."""
         feat = data_dict["feat"]
@@ -147,8 +174,11 @@ class GaussianDiT(nn.Module):
         features = self.feature_embedding(feat)
         if self.position_mode == "coordinate":
             features = features + self.coordinate_embedding(data_dict["coord"])
-        else:
+        elif self.morton_rank_encoding:
             features = features + self.position_embedding[:count].to(features.dtype)
+        if self.patch_rope_mode == "voxel":
+            order, inverse, voxel_positions = self.voxel_layout(count, feat.device)
+            features = features[:, order]
         tokens = (count + self.patch_size - 1) // self.patch_size
         if self.patch_size > 1:
             padding = tokens * self.patch_size - count
@@ -158,10 +188,15 @@ class GaussianDiT(nn.Module):
         batch = torch.arange(batch_size, device=feat.device).repeat_interleave(tokens)
         cu_seqlens = torch.arange(batch_size + 1, device=feat.device, dtype=torch.int32) * tokens
         time = self.timestep_embedding(data_dict["timesteps"])
-        positions = torch.arange(tokens, device=feat.device).repeat(batch_size) if self.patch_rope else None
+        positions = None
+        if self.patch_rope:
+            positions = (voxel_positions.repeat(batch_size, 1) if self.patch_rope_mode == "voxel"
+                         else torch.arange(tokens, device=feat.device).repeat(batch_size))
         for block in self.blocks:
             features = block(features, time, batch, cu_seqlens, tokens, positions)
         velocity = self.final_layer(features, time, batch)
+        if self.patch_rope_mode == "voxel":
+            return velocity.reshape(batch_size, count, self.output_dim)[:, inverse]
         if self.patch_size > 1:
             return velocity.reshape(batch_size, tokens * self.patch_size, self.output_dim)[:, :count]
         return velocity.reshape(batch_size, count, self.output_dim)
@@ -186,11 +221,15 @@ class GaussianDiT(nn.Module):
         features = self.feature_embedding(feat)
         if self.position_mode == "coordinate":
             features = features + self.coordinate_embedding(coord)
-        else:
+        elif self.morton_rank_encoding:
             # Every scene starts at slot zero, regardless of its packed offset.
             starts = torch.cat([offset.new_zeros(1), offset[:-1]])
             indices = torch.arange(len(feat), device=feat.device) - torch.repeat_interleave(starts, counts)
             features = features + self.position_embedding[indices].to(features.dtype)
+        if self.patch_rope_mode == "voxel":
+            scene_counts = counts.tolist()
+            layouts = [self.voxel_layout(count, feat.device) for count in scene_counts]
+            features = torch.cat([scene[layout[0]] for scene, layout in zip(features.split(scene_counts), layouts)])
         if self.patch_size > 1:
             # Pad each scene independently so a patch never crosses a scene boundary.
             scene_counts = counts.tolist()
@@ -206,11 +245,16 @@ class GaussianDiT(nn.Module):
         cu_seqlens = torch.cat([offset.new_zeros(1), token_counts.cumsum(0)]).to(torch.int32).contiguous()
         time = self.timestep_embedding(timesteps)
         max_seqlen = int(token_counts.max().item())
-        positions = (torch.arange(len(features), device=feat.device) - torch.repeat_interleave(cu_seqlens[:-1], token_counts)
-                     if self.patch_rope else None)
+        positions = None
+        if self.patch_rope:
+            positions = (torch.cat([layout[2] for layout in layouts]) if self.patch_rope_mode == "voxel" else
+                         torch.arange(len(features), device=feat.device) - torch.repeat_interleave(cu_seqlens[:-1], token_counts))
         for block in self.blocks:
             features = block(features, time, batch, cu_seqlens, max_seqlen, positions)
         velocity = self.final_layer(features, time, batch)
+        if self.patch_rope_mode == "voxel":
+            scenes = velocity.reshape(-1, self.output_dim).split(scene_counts)
+            return torch.cat([scene[layout[1]] for scene, layout in zip(scenes, layouts)])
         if self.patch_size > 1:
             # Discard padded Gaussian outputs while preserving each scene's input order.
             velocity = velocity.reshape(-1, self.patch_size, self.output_dim)
