@@ -29,22 +29,12 @@ from utils.data_augmentation import validate_rotation_max_degrees
 from utils.gpu_utils import seed_everything
 from utils.gpu_scene_cache import build_gpu_scene_cache
 from utils.ema import create_ema_model, update_ema_model
-from utils.gs_normalization import GaussianStandardizer, STATISTIC_KEYS
-from utils.gaussian_cube import activate, decode_grid, morton_grid
+from utils.gs_normalization import STATISTIC_KEYS
+from utils.gaussian_cube import GridStandardizer, morton_grid
 from utils.log_utils import ProcessSafeLogger
 from utils.noise_to_gs_training import (epoch_training_steps, evenly_spaced_camera_indices, evaluation_seed,
                                         mean_feature_losses, select_available_scenes)
 from utils.optimizers import build_optimizer, build_scheduler
-
-
-class GridStandardizer(GaussianStandardizer):
-    def encode(self, gaussians):
-        values = activate(gaussians)
-        values["means"] = values["means"] - morton_grid(len(values["means"]), values["means"].device)
-        return super().encode(values)
-
-    def decode(self, gaussians):
-        return decode_grid(super().decode(gaussians))
 
 
 flags.DEFINE_string("output_dir", "output_train_gaussian_cube", "Run output directory")
@@ -99,9 +89,12 @@ def training_augmentation(random_rotate=False, rotation_mode="gravity_consistent
 
 @gin.configurable("training")
 def training_config(total_steps=100000, eval_interval=5000, save_interval=5000, log_interval=20,
-                    grad_clip_norm=2.0, enable_amp=True, ema_enabled=False, ema_decay=0.9999):
+                    grad_clip_norm=2.0, enable_amp=True, ema_enabled=False, ema_decay=0.9999,
+                    statistics_mode="global"):
     if min(total_steps, eval_interval, save_interval, log_interval) < 1:
         raise ValueError("Training and reporting intervals must be positive")
+    if statistics_mode not in ("global", "per_slot"):
+        raise ValueError("statistics_mode must be 'global' or 'per_slot'")
     return locals()
 
 
@@ -138,6 +131,7 @@ def evaluate(model, standardizer, cameras, camera_indices, camera_names, flow_cf
         metadata = {"step": step, "weights": variant or "model", "reference_scene": FLAGS.eval_scene_name, "camera_indices": camera_indices,
                     "camera_names": camera_names, "gs_count": FLAGS.gs_count,
                     "statistics_path": flow_cfg["gs_statistics_path"],
+                    "statistics_mode": "global" if standardizer.slot_count is None else "per_slot",
                     "flow_steps": flow_cfg["flow_steps"],
                     "sample_seeds": [evaluation_seed(flow_cfg["eval_noise_seed"], slot)
                                      for slot in range(FLAGS.eval_sample_count)]}
@@ -291,11 +285,13 @@ def training():
     model_module = model.module if distributed else model
     ema_model = create_ema_model(model_module, config["ema_enabled"], config["ema_decay"])
     with open(flow_cfg["gs_statistics_path"]) as statistics_file:
-        statistics_config = json.load(statistics_file).get("config", {})
+        statistics_document = json.load(statistics_file)
+    statistics_config = statistics_document.get("config", {})
     if statistics_config.get("dataset_split", "train") != "train":
         raise ValueError("Noise-to-GS training requires training-set Gaussian statistics")
-    with open(flow_cfg["gs_statistics_path"]) as statistics_file:
-        grid_config = json.load(statistics_file).get("grid_config", {})
+    grid_config = statistics_document.get("grid_config", {})
+    if grid_config.get("statistics_mode", "global") != config["statistics_mode"]:
+        raise ValueError("Grid statistics file does not match training.statistics_mode")
     scene_names = [entry["scene_name"] for entry in train_dataset.folders]
     if (grid_config.get("representation") != "morton_grid_activated_v1"
             or grid_config.get("count") != FLAGS.gs_count or not set(scene_names).issubset(grid_config.get("scene_ids", []))
@@ -306,7 +302,9 @@ def training():
         raise ValueError("Grid statistics do not match the selected scenes or training representation")
     morton_grid(FLAGS.gs_count)
     standardizer = GridStandardizer(flow_cfg["gs_statistics_path"], flow_cfg["normalization_variance_floor"],
-                                        sh_degree=0 if model_module.sh_degree == 0 else None)
+                                    sh_degree=0 if model_module.sh_degree == 0 else None,
+                                    slot_count=FLAGS.gs_count if config["statistics_mode"] == "per_slot" else None)
+    del statistics_document
     with gin.config_scope("train2D"):
         optimizer = build_optimizer(model_module)
         scheduler = build_scheduler(optimizer, total_step=config["total_steps"]) if FLAGS.epochs is not None else build_scheduler(optimizer)
@@ -332,6 +330,7 @@ def training():
                     FLAGS.epochs, len(train_dataset.folders), FLAGS.batch_size * world_size,
                     config["total_steps"], FLAGS.eval_sample_count)
         logger.info("ema_enabled=%s ema_decay=%s", config["ema_enabled"], config["ema_decay"])
+        logger.info("statistics_mode=%s statistics_path=%s", config["statistics_mode"], flow_cfg["gs_statistics_path"])
         if FLAGS.use_wandb:
             if wandb is None:
                 raise ImportError("wandb is not installed")

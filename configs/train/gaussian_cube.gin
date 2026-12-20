@@ -6,6 +6,7 @@ training.save_interval = 5000
 training.log_interval = 20
 training.grad_clip_norm = 2.0
 training.enable_amp = True
+training.statistics_mode = 'global'
 
 training_augmentation.random_rotate = False
 training_augmentation.rotation_mode = 'gravity_consistent'

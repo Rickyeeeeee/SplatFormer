@@ -54,8 +54,14 @@ TRAIN_SCENE_LIST=${TRAIN_SCENE_LIST:-${GS_DATASET_ROOT}/shapenet/${RESOLUTION}/t
 TEST_SCENE_LIST=${TEST_SCENE_LIST:-${GS_DATASET_ROOT}/shapenet/${RESOLUTION}/test_scenes.csv}
 TRAIN_SPLAT_DIR=${TRAIN_SPLAT_DIR:-${GS_DATASET_ROOT}/shapenet/${RESOLUTION}/gsplat}
 TEST_SPLAT_DIR=${TEST_SPLAT_DIR:-${GS_DATASET_ROOT}/shapenet/${RESOLUTION}/gsplat}
-GS_STATISTICS_PATH=${GS_STATISTICS_PATH:-outputs/gaussian_cube/grid_statistics_1000.json}
-OUTPUT_DIR=${OUTPUT_DIR:-/project2/ricky/outputs/gaussian_cube_shapenet_${RESOLUTION}_n${GS_COUNT}_patch${DIT_PATCH_SIZE}}
+GS_STATISTICS_MODE=${GS_STATISTICS_MODE:-global}
+case "${GS_STATISTICS_MODE}" in
+    global) default_statistics_path=outputs/gaussian_cube/grid_statistics_1000.json; statistics_suffix= ;;
+    per_slot) default_statistics_path=${GS_DATASET_ROOT}/shapenet/${RESOLUTION}/grid_statistics_per_slot.json; statistics_suffix=_per_slot ;;
+    *) echo "GS_STATISTICS_MODE must be global or per_slot" >&2; exit 2 ;;
+esac
+GS_STATISTICS_PATH=${GS_STATISTICS_PATH:-${default_statistics_path}}
+OUTPUT_DIR=${OUTPUT_DIR:-/project2/ricky/outputs/gaussian_cube_shapenet_${RESOLUTION}_n${GS_COUNT}_patch${DIT_PATCH_SIZE}${statistics_suffix}}
 eval_args=()
 if [[ -n "${EVAL_SCENE_NAME:-}" ]]; then
     eval_args=("--eval_scene_name=${EVAL_SCENE_NAME}")
@@ -125,6 +131,7 @@ torchrun --nnodes=1 --nproc_per_node="${NGPUS}" --rdzv-endpoint="localhost:${MAS
     --gin_param="training.save_interval=${SAVE_INTERVAL}" \
     --gin_param="training.log_interval=${LOG_INTERVAL}" \
     --gin_param="training.ema_enabled=${EMA_ENABLED}" \
+    --gin_param="training.statistics_mode='${GS_STATISTICS_MODE}'" \
     --gin_param="training.ema_decay=${EMA_DECAY}" \
     --gin_param="train2D/build_scheduler.warmup_step=${LR_WARMUP_STEPS}" \
     --gin_param="train2D/build_scheduler.warmup_start_factor=${LR_WARMUP_START_FACTOR}" \

@@ -105,15 +105,22 @@ The objects from [objaverse-v1](https://huggingface.co/datasets/allenai/objavers
 
 ### Gaussian grid-offset training
 
-Compute normalization statistics for the exact selected training scenes before training:
+Compute normalization statistics from the training manifest before training:
 
 ```bash
 python DataGenerator/preprocess_shapenet.py --gs-dataset-root /project/ricky/shapenet-sr-data-default-4096 \
-  --grid-statistics-only --grid-scene-count 1000 --grid-count 4096 \
-  --grid-statistics-output outputs/gaussian_cube/grid_statistics_1000.json
-bash scripts/train-gaussian-cube-on-shapenet.sh
+  --grid-statistics-only --grid-gs-count 4096 --grid-statistics-mode global
+GS_STATISTICS_MODE=global bash experiments/gaussian_cube.sh
 ```
 
-The statistics-only mode reads `train_scenes.csv` without changing the dataset splits. Set `GS_STATISTICS_PATH` and the matching scene/count settings when using another experiment. For the ordinary preprocessing report, `--statistics_post_activation` on `DataGenerator/preprocess.py` or `--statistics-post-activation` on `DataGenerator/preprocess_shapenet.py` additionally reports activated scales, opacities, and unit quaternions.
+For independent statistics at each Morton rank, generate and select the per-slot file:
+
+```bash
+python DataGenerator/preprocess_shapenet.py --gs-dataset-root /project/ricky/shapenet-sr-data-default-4096 \
+  --grid-statistics-only --grid-gs-count 4096 --grid-statistics-mode per_slot
+GS_STATISTICS_MODE=per_slot bash experiments/gaussian_cube.sh
+```
+
+The statistics-only mode reads `train_scenes.csv` without changing the dataset splits. Global statistics are written to `grid_statistics.json` and per-slot statistics to `grid_statistics_per_slot.json` alongside the manifest. Set `GS_STATISTICS_PATH` and the matching scene/count settings when using another experiment. For the ordinary preprocessing report, `--statistics_post_activation` on `DataGenerator/preprocess.py` or `--statistics-post-activation` on `DataGenerator/preprocess_shapenet.py` additionally reports activated scales, opacities, and unit quaternions.
 
 Noise-to-GS training defaults to post-activation Gaussian attributes and requires the `aggregate.normalized.activated` statistics group. Generate that group with the appropriate preprocessing flag above before training; existing raw-only statistics cannot be used in this mode. Set `GS_REPRESENTATION=raw` in the ShapeNet, Objaverse, or overfit launcher to train with raw Gaussian parameters instead. Old saved run configurations without a representation setting continue to use raw parameters.

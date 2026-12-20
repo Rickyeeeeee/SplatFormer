@@ -5,6 +5,7 @@ import torch
 import torch.nn.functional as F
 
 from utils.noise_to_gs_training import prepare_fixed_count_target
+from utils.gs_normalization import GaussianStandardizer
 from utils.spatial_coordinates import morton_order
 
 
@@ -40,3 +41,16 @@ def decode_grid(gaussians, eps=1e-6):
     return {**gaussians, 'means': gaussians['means'] + morton_grid(len(q), q.device),
             'scales': gaussians['scales'].clamp_min(eps).log(),
             'opacities': torch.logit(gaussians['opacities'].clamp(eps, 1 - eps)), 'quats': q}
+
+
+class GridStandardizer(GaussianStandardizer):
+    def encode(self, gaussians):
+        values = activate(gaussians)
+        values["means"] = values["means"] - morton_grid(len(values["means"]), values["means"].device)
+        return super().encode(values)
+
+    def decode(self, gaussians):
+        return decode_grid(super().decode(gaussians))
+
+    def report(self):
+        return {**super().report(), "statistics_mode": "global" if self.slot_count is None else "per_slot"}

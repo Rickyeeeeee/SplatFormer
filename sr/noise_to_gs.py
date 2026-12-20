@@ -54,8 +54,12 @@ def order_noise(noise, coupling="random"):
 def sample_noise(count, standardizer, device, generator=None):
     if count < 1:
         raise ValueError("Gaussian count must be positive")
+    slot_count = getattr(standardizer, "slot_count", None)
+    if slot_count is not None and count != slot_count:
+        raise ValueError("Gaussian count must match the per-slot statistics")
     return {
-        key: torch.randn((count,) + tuple(mean.shape), device=device, dtype=torch.float32, generator=generator)
+        key: torch.randn((count,) + tuple(mean.shape) if slot_count is None else mean.shape,
+                         device=device, dtype=torch.float32, generator=generator)
         for key, mean in standardizer.means.items()
     }
 

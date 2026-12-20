@@ -24,7 +24,8 @@ def normalize_gaussian_quaternions(endpoint):
 
 
 class GaussianStandardizer:
-    def __init__(self, path, variance_floor=1e-8, quaternion_representation="raw_standardized", sh_degree=None, representation="raw"):
+    def __init__(self, path, variance_floor=1e-8, quaternion_representation="raw_standardized", sh_degree=None,
+                 representation="raw", slot_count=None):
         if representation not in ("raw", "post_activation"):
             raise ValueError(f"Unsupported Gaussian representation: {representation!r}")
         self.representation = representation
@@ -35,6 +36,10 @@ class GaussianStandardizer:
             raise ValueError("normalization_variance_floor must be finite and positive")
         self.path = str(path)
         self.variance_floor = variance_floor
+        if slot_count is not None and slot_count < 1:
+            raise ValueError("Per-slot statistics require a positive Gaussian count")
+        self.slot_count = slot_count
+        slot_shape = () if slot_count is None else (slot_count,)
         with open(path) as handle:
             document = json.load(handle)
         try:
@@ -52,22 +57,27 @@ class GaussianStandardizer:
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"Missing or invalid mean/variance for {stored_key} in {path}") from error
             if key == "features_dc":
-                if mean.shape == (1, 3):
-                    mean = mean.squeeze(0)
-                if variance.shape == (1, 3):
-                    variance = variance.squeeze(0)
-            if key == "opacities":
+                if mean.shape == slot_shape + (1, 3):
+                    mean = mean.squeeze(-2)
+                if variance.shape == slot_shape + (1, 3):
+                    variance = variance.squeeze(-2)
+            if key == "opacities" and slot_count is None:
                 mean, variance = mean.reshape(-1), variance.reshape(-1)
-            if key == "features_rest" and sh_degree == 0:
-                # Degree-zero runs retain the DC statistics and discard SHN statistics.
-                mean, variance = mean.new_empty((0, 3)), variance.new_empty((0, 3))
+            if key == "features_rest":
+                # JSON cannot retain the RGB dimension of empty SH arrays.
+                if mean.shape == variance.shape == slot_shape + (0,):
+                    mean, variance = mean.reshape(slot_shape + (0, 3)), variance.reshape(slot_shape + (0, 3))
+                if sh_degree == 0 and slot_count is None:
+                    mean, variance = mean.new_empty((0, 3)), variance.new_empty((0, 3))
             expected = {"means": (3,), "scales": (3,), "quats": (4,), "opacities": (1,), "features_dc": (3,)}
-            if mean.shape != variance.shape or (key in expected and tuple(mean.shape) != expected[key]):
+            if mean.shape != variance.shape or (key in expected and tuple(mean.shape) != slot_shape + expected[key]):
                 raise ValueError(f"Incompatible statistics shapes for {key}: {tuple(mean.shape)}, {tuple(variance.shape)}")
-            if key == "features_rest" and (mean.ndim != 2 or mean.shape[-1] != 3):
-                raise ValueError("features_rest statistics must have shape [SH coefficients, 3]")
+            if key == "features_rest" and (mean.ndim != len(slot_shape) + 2 or mean.shape[-1] != 3 or mean.shape[:len(slot_shape)] != slot_shape):
+                raise ValueError("Incompatible features_rest statistics shape")
             if not torch.isfinite(mean).all() or not torch.isfinite(variance).all() or (variance < 0).any():
                 raise ValueError(f"Non-finite mean or invalid variance for {key}")
+            if key == "features_rest" and sh_degree == 0:
+                mean, variance = mean[..., :0, :], variance[..., :0, :]
             self.means[key], self.variances[key] = mean, variance
             self.stds[key] = variance.clamp_min(variance_floor).sqrt()
 
@@ -96,8 +106,9 @@ class GaussianStandardizer:
         result = {}
         for key in STATISTIC_KEYS:
             value = gaussians[key].float()
-            if tuple(value.shape[1:]) != tuple(self.means[key].shape):
-                raise ValueError(f"Statistics shape for {key} does not match Gaussian channels {tuple(value.shape[1:])}")
+            shape = value.shape[1:] if self.slot_count is None else value.shape
+            if shape != self.means[key].shape:
+                raise ValueError(f"Statistics shape for {key} does not match Gaussian shape {tuple(shape)}")
             if key == "quats" and self.quaternion_representation == "unit_unstandardized":
                 result[key] = value
                 continue
@@ -112,6 +123,10 @@ class GaussianStandardizer:
         return values
 
     def decode_activated(self, gaussians):
+        if self.slot_count is not None:
+            for key, value in gaussians.items():
+                if key in STATISTIC_KEYS and value.shape != self.means[key].shape:
+                    raise ValueError(f"Statistics shape for {key} does not match Gaussian shape {tuple(value.shape)}")
         values = {key: (value.float() if key == "quats" and self.quaternion_representation == "unit_unstandardized"
                       else value.float() * self.stds[key].to(value.device) + self.means[key].to(value.device))
                 for key, value in gaussians.items() if key in STATISTIC_KEYS}
