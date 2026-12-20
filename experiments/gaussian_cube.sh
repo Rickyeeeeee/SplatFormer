@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Shared settings for all ShapeNet scene-count experiments.
-export GPU_IDS=1 MASTER_PORT=29524
+export GPU_IDS=2 MASTER_PORT=29525
 export EVAL_SAMPLE_COUNT=4 EMA_ENABLED=True EMA_DECAY=0.99
 export COORDINATE_MODE=morton_rank FLOW_COUPLING=morton RANDOM_ROTATE=False
 export MODEL_OUTPUT_TYPE=x PREDICTION_TYPE=v
@@ -86,24 +86,30 @@ export SAVE_INTERVAL=100
 # 100-scene ablations use the same p8 model and dataset-wide grid statistics.
 # Comment out the active one-scene runs above before enabling these blocks.
 
-# Patch-index RoPE, without per-Gaussian Morton-rank encoding.
-TRAIN_SCENE_COUNT=100 EPOCHS=12800 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=128 GRAD_ACCUM_STEPS=1 \
-DIT_PATCH_ROPE=True DIT_PATCH_ROPE_MODE=index DIT_MORTON_RANK_ENCODING=False EVAL_INTERVAL=1000 SAVE_INTERVAL=1000 \
-GS_STATISTICS_PATH=/project/ricky/shapenet-sr-data-default-4096/shapenet/128/grid_statistics.json \
-OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_100_p64_rope_index_rank_off \
-bash scripts/train-gaussian-cube-on-shapenet.sh
+# # Patch-index RoPE, without per-Gaussian Morton-rank encoding.
+# TRAIN_SCENE_COUNT=100 EPOCHS=12800 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=128 GRAD_ACCUM_STEPS=1 \
+# DIT_PATCH_ROPE=True DIT_PATCH_ROPE_MODE=index DIT_MORTON_RANK_ENCODING=False EVAL_INTERVAL=1000 SAVE_INTERVAL=1000 \
+# GS_STATISTICS_PATH=/project/ricky/shapenet-sr-data-default-4096/shapenet/128/grid_statistics.json \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_100_p64_rope_index_rank_off \
+# bash scripts/train-gaussian-cube-on-shapenet.sh
 
-# No patch RoPE, with per-Gaussian Morton-rank encoding.
-TRAIN_SCENE_COUNT=100 EPOCHS=12800 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=128 GRAD_ACCUM_STEPS=1 \
-DIT_PATCH_ROPE=False DIT_PATCH_ROPE_MODE=index DIT_MORTON_RANK_ENCODING=True EVAL_INTERVAL=1000 SAVE_INTERVAL=1000 \
-GS_STATISTICS_PATH=/project/ricky/shapenet-sr-data-default-4096/shapenet/128/grid_statistics.json \
-OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_100_p64_rope_none_rank_on \
-bash scripts/train-gaussian-cube-on-shapenet.sh
+# # No patch RoPE, with per-Gaussian Morton-rank encoding.
+# TRAIN_SCENE_COUNT=100 EPOCHS=12800 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=128 GRAD_ACCUM_STEPS=1 \
+# DIT_PATCH_ROPE=False DIT_PATCH_ROPE_MODE=index DIT_MORTON_RANK_ENCODING=True EVAL_INTERVAL=1000 SAVE_INTERVAL=1000 \
+# GS_STATISTICS_PATH=/project/ricky/shapenet-sr-data-default-4096/shapenet/128/grid_statistics.json \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_100_p64_rope_none_rank_on \
+# bash scripts/train-gaussian-cube-on-shapenet.sh
 
-# 2x2x2 voxel RoPE, without per-Gaussian Morton-rank encoding.
-TRAIN_SCENE_COUNT=100 EPOCHS=12800 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=128 GRAD_ACCUM_STEPS=1 \
+# # 2x2x2 voxel RoPE, without per-Gaussian Morton-rank encoding.
+# TRAIN_SCENE_COUNT=100 EPOCHS=12800 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=128 GRAD_ACCUM_STEPS=1 \
+# DIT_PATCH_ROPE=True DIT_PATCH_ROPE_MODE=voxel DIT_MORTON_RANK_ENCODING=False EVAL_INTERVAL=1000 SAVE_INTERVAL=1000 \
+# GS_STATISTICS_PATH=/project/ricky/shapenet-sr-data-default-4096/shapenet/128/grid_statistics.json \
+# OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_100_p64_rope_voxel_rank_off \
+# bash scripts/train-gaussian-cube-on-shapenet.sh
+
+TRAIN_SCENE_COUNT=1000 EPOCHS=51200 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=512 GRAD_ACCUM_STEPS=1 \
 DIT_PATCH_ROPE=True DIT_PATCH_ROPE_MODE=voxel DIT_MORTON_RANK_ENCODING=False EVAL_INTERVAL=1000 SAVE_INTERVAL=1000 \
 GS_STATISTICS_PATH=/project/ricky/shapenet-sr-data-default-4096/shapenet/128/grid_statistics.json \
-OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_100_p64_rope_voxel_rank_off \
+OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_1000_p64_rope_voxel_rank_off \
 bash scripts/train-gaussian-cube-on-shapenet.sh
 
