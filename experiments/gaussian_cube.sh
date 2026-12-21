@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Shared settings for all ShapeNet scene-count experiments.
-export GPU_IDS=2 MASTER_PORT=29525
+export GPU_IDS=1 MASTER_PORT=29525
 export EVAL_SAMPLE_COUNT=4 EMA_ENABLED=True EMA_DECAY=0.99
 export COORDINATE_MODE=morton_rank FLOW_COUPLING=morton RANDOM_ROTATE=False
 export MODEL_OUTPUT_TYPE=x PREDICTION_TYPE=v
@@ -102,8 +102,13 @@ export SAVE_INTERVAL=100
 # OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_100_p64_rope_voxel_rank_off${statistics_suffix} \
 # bash scripts/train-gaussian-cube-on-shapenet.sh
 
-TRAIN_SCENE_COUNT=1000 EPOCHS=51200 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=512 GRAD_ACCUM_STEPS=1 \
+TRAIN_SCENE_COUNT=-1 EPOCHS=25600 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=256 GRAD_ACCUM_STEPS=1 \
 DIT_PATCH_ROPE=True DIT_PATCH_ROPE_MODE=voxel DIT_MORTON_RANK_ENCODING=False EVAL_INTERVAL=1000 SAVE_INTERVAL=1000 \
-OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_1000_p64_rope_voxel_rank_off${statistics_suffix} \
+OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_all_p64_rope_voxel_rank_off${statistics_suffix} \
+bash scripts/train-gaussian-cube-on-shapenet.sh
+
+TRAIN_SCENE_COUNT=-1 EPOCHS=25600 DIT_PATCH_SIZE=64 DIT_SIZE=B BATCH_SIZE=256 GRAD_ACCUM_STEPS=1 \
+DIT_PATCH_ROPE=True DIT_PATCH_ROPE_MODE=index DIT_MORTON_RANK_ENCODING=False EVAL_INTERVAL=1000 SAVE_INTERVAL=1000 \
+OUTPUT_DIR=/project2/ricky/outputs/$(date +%m%d)/gaussian_cube_B_all_p64_rope_index_rank_off${statistics_suffix} \
 bash scripts/train-gaussian-cube-on-shapenet.sh
 

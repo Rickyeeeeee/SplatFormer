@@ -334,8 +334,10 @@ def training():
         if FLAGS.use_wandb:
             if wandb is None:
                 raise ImportError("wandb is not installed")
+            wandb_dir = Path("./wandb_logs")
+            wandb_dir.mkdir(parents=True, exist_ok=True)
             wandb.init(project=FLAGS.wandb_project, name=FLAGS.wandb_name or output_dir.name,
-                       dir=str(output_dir), config={"gin_config": gin.operative_config_str(),
+                       dir=str(wandb_dir), config={"gin_config": gin.operative_config_str(),
                                                      "gs_count": FLAGS.gs_count, "world_size": world_size})
     if distributed:
         dist.barrier()
